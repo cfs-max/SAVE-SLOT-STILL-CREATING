@@ -14,11 +14,18 @@
   canvas{position:fixed;left:0;top:0;width:100%;height:100%;display:block;
     image-rendering:pixelated;image-rendering:crisp-edges;touch-action:none;}
   #musicPick{display:none;}
+  #answerBox{display:none;position:fixed;z-index:5;resize:none;border:0;outline:0;
+    background:transparent;color:transparent;caret-color:transparent;
+    font-family:'DDPixel',monospace;line-height:1.4;
+    padding:0;overflow:hidden;white-space:pre-wrap;
+    word-break:break-all;overflow-wrap:anywhere;}
+  #answerBox::selection{background:transparent;}
 </style>
 </head>
 <body>
 <canvas id="game"></canvas>
 <input type="file" id="musicPick" multiple accept="audio/*">
+<textarea id="answerBox" spellcheck="false" aria-label="Your answer"></textarea>
 <script>
 /* =====================================================================
  * SAVE SLOT - STILL CREATING  /  PRODUCED BY CINDY SHAN
@@ -146,9 +153,25 @@ function wrap(str,maxW,size){
     const t=cur?cur+' '+w:w;
     if(ctx.measureText(t).width>maxW && cur){ lines.push(cur); cur=w; }
     else cur=t;
+    // 中文整句没有空格、或单个单词过长时，按实际字宽逐字符断行，避免溢出边框
+    while(ctx.measureText(cur).width>maxW){
+      let cut=1;
+      while(cut<cur.length && ctx.measureText(cur.slice(0,cut+1)).width<=maxW) cut++;
+      lines.push(cur.slice(0,cut));
+      cur=cur.slice(cut);
+    }
   }
   if(cur) lines.push(cur);
   return lines;
+}
+/* You.txt 预览：按原始段落换行（两段提问 + 一段玩家输入），段内再按宽度折行 */
+function txtPreviewLines(text,maxW,size){
+  const rows=[];
+  String(text||'').replace(/\n+$/,'').split('\n').forEach(p=>{
+    if(!p){ rows.push(''); return; }
+    wrap(p,maxW,size).forEach(l=>rows.push(l));
+  });
+  return rows;
 }
 /* 超长单词（或像素字体量出的超宽行）硬裁成省略号，保证永不溢出弹窗 */
 function fitLine(str,maxW,size){
@@ -397,6 +420,26 @@ function layerZ(item, wornList){
 }
 
 /* ------------------------- 状态 ------------------------- */
+function newFinale(){
+  return {
+    stage:'none',        // none|dimming|overwrite|previews|recall|restrictions|freedom|thisisme|ending
+    overwrite:false,     // Overwrite 分支：桌面五文件夹合并为 18 岁一个并排首位
+    dimTick:0,           // T1：背景渐暗 + 短暂停顿计时
+    previewTick:0,       // Keep Both：五个年龄预览依次展开
+    scrollTick:0,        // 回忆滚动帧
+    holdTick:0,          // T2：滚到底停留，让 "Growing up..." 完整显示
+    guideShown:false,    // AGE — 首次点击引导窗只弹一次
+    inventoryOpen:false, // 物品栏展开 / 折叠
+    freeChar:4,          // AGE — 当前选用的人物年龄段索引
+    charPos:null,        // AGE — 人物可拖拽后的偏移 {dx,dy}
+    meImg:null,          // Me.png 虚拟文件内嵌的装扮人物图（dataURL）
+    question:0,          // Notepad 随机问题 1~5
+    questionBag:[],      // 五题洗牌袋：每轮 1~5 各出现一次，不连着重复
+    answer:'',           // 玩家输入
+    files:[],            // 桌面虚拟文件 [{type:'png'|'txt',name}]
+    endTick:0,           // 新谢幕滚动帧
+  };
+}
 const state = {
   screen:'TITLE', unlocked:1, completed:[false,false,false,false,false],
   saved:[null,null,null,null,null], age:0, worn:{}, slotOwner:{},
@@ -405,7 +448,8 @@ const state = {
   modal:null, startMenu:false, muted:false, freePlay:false,
   endingShown:false,  // 谢幕只播一次：集齐 5 个存档点后重进换装再保存不重播
   endingTick:0, saveAnim:0, hoverItem:null, tip:null,
-  drag:null,          // 拖拽穿戴：{item, from:'wardrobe'|'char', x, y}
+  drag:null,          // 拖拽穿戴：{item, from:'wardrobe'|'char'|'bar', x, y}
+  finale:newFinale(),
 };
 function resetAll(){
   state.screen='TITLE'; state.unlocked=1; state.completed=[false,false,false,false,false];
@@ -415,7 +459,10 @@ function resetAll(){
   state.modal=null; state.startMenu=false; state.freePlay=false;
   state.endingShown=false;
   state.endingTick=0; state.saveAnim=0; state.hoverItem=null; state.tip=null;
-  state.drag=null;
+  const bag=state.finale.questionBag.slice();   // 跨重开保留未抽完的问题，保证五题轮换
+  state.drag=null; state.finale=newFinale();
+  state.finale.questionBag=bag;
+  hideAnswerBox();
   stopMusic();
 }
 function snapshot(){
@@ -465,9 +512,10 @@ function audioURL(age){
   }catch(e){ return 'music/'+age+'.mp3'; }
 }
 function musicSrc(age){ return musicURLs[age] || audioURL(age); }
+function musicKey(){ return state.screen==='FREEDOM' ? 'T4' : AGES[state.age].age; }
 function playMusic(){
-  if(state.screen!=='DRESSUP' || state.muted) return;
-  const a=ensureAudio(), src=musicSrc(AGES[state.age].age);
+  if((state.screen!=='DRESSUP' && state.screen!=='FREEDOM') || state.muted) return;
+  const a=ensureAudio(), src=musicSrc(musicKey());
   try{
     if(a.src!==new URL(src,location.href).href){ a.src=src; }
     const p=a.play(); if(p&&p.catch) p.catch(()=>{});
@@ -544,7 +592,10 @@ function draggable(item){ return item.kind==='wear' && itemAvailable(item); }
 function takeOffable(item){ return item.kind==='wear' || !!item.hideWhenWorn; }
 function wardrobeHidden(item){ return takeOffable(item) && !!state.worn[item.id]; }
 function wornWearList(){
-  const worn = currentItems().filter(x=>takeOffable(x) && state.worn[x.id]);
+  // AGE — 自由换装跨年龄穿戴，不能只查当前 state.age 的衣橱
+  const all = state.screen==='FREEDOM'
+    ? WARDROBES.reduce((a,b)=>a.concat(b),[]) : currentItems();
+  const worn = all.filter(x=>takeOffable(x) && state.worn[x.id]);
   return worn.slice().sort((a,b)=>layerZ(a,worn)-layerZ(b,worn));
 }
 function wornWearAt(x,y){
@@ -563,17 +614,38 @@ function removeWear(item){
   delete state.worn[item.id];
   if(item.slot && state.slotOwner[item.slot]===item.id) delete state.slotOwner[item.slot];
 }
-function beginDrag(from,item,x,y){ state.drag={from,item,x,y}; }
+function beginDrag(from,item,x,y){ state.drag={from,item,x,y,startX:x,startY:y}; }
 function moveDrag(x,y){ if(state.drag){ state.drag.x=x; state.drag.y=y; } }
 function endDrag(x,y){
   const d=state.drag; state.drag=null;
-  if(!d || state.screen!=='DRESSUP' || state.modal) return;
+  if(!d || (state.screen!=='DRESSUP' && state.screen!=='FREEDOM') || state.modal) return;
   const inside=inChar(x,y);
   if(d.from==='wardrobe'){
     if(!inside || !draggable(d.item) || !itemAvailable(d.item)) return;  // 拖到别处＝取消
     if(!state.worn[d.item.id]) wear(d.item);   // 同槽互斥仍由 wear() 处理
   } else if(d.from==='char'){
     if(!inside) removeWear(d.item);            // 拖出人物区域＝脱下，图标回到衣橱
+  } else if(d.from==='bar'){
+    // 原地按下松开＝点击（弹粉色蓬蓬裙窗 / 切换人物等）；拖到画面内＝穿戴
+    if(Math.hypot(x-d.startX,y-d.startY)<4){ onFreedomItemClick(d.item); return; }
+    const win=winRect();
+    if(x<win.x||x>win.x+win.w||y<win.y||y>win.y+win.h) return;
+    if(d.item.isChar){
+      state.finale.freeChar=d.item.age;
+      state.finale.charPos={dx:0,dy:0};
+    } else if(state.finale.freeChar<0) return;   // 舞台还空着，先拖入人物再穿戴
+    else if(draggable(d.item)){
+      if(!state.worn[d.item.id]) wear(d.item);
+    } else if(d.item.kind==='makeup'){
+      state.makeup[state.finale.freeChar]=!state.makeup[state.finale.freeChar];
+    } else {
+      state.worn[d.item.id]=true;
+    }
+  } else if(d.from==='charMove'){
+    const win=winRect(), cr=freedomCharRect(win);
+    const dx=(state.finale.charPos?state.finale.charPos.dx:0)+(x-d.startX);
+    const dy=(state.finale.charPos?state.finale.charPos.dy:0)+(y-d.startY);
+    state.finale.charPos={dx,dy};
   }
 }
 function cancelDrag(){ state.drag=null; }
@@ -581,6 +653,11 @@ function cancelDrag(){ state.drag=null; }
 /* ------------------------- 场景 / 窗口几何 ------------------------- */
 function winRect(){
   const vw=VIEW.w, vh=VIEW.h;
+  // T4 展开物品栏需要同时容纳左侧人物与右侧 9×6 面板，单独拉宽窗口比例
+  if(state.screen==='FREEDOM'){
+    const w=vw*0.96, h=vh*0.90;
+    return {x:VIEW.x+(vw-w)/2, y:VIEW.y+(vh-h)/2, w, h};
+  }
   let w=Math.min(vw*0.80, vh*1.5*0.90), h=w/1.5;
   if(h>vh*0.90){ h=vh*0.90; w=h*1.5; }
   return {x:VIEW.x+(vw-w)*0.62, y:VIEW.y+(vh-h)/2, w, h};
@@ -595,7 +672,7 @@ function charRect(win){
   return {x:win.x+win.w*cx-cw/2, y:win.y+win.h*0.005, w:cw, h:ch};
 }
 function inChar(x,y){
-  const cr=charRect(winRect());
+  const cr=state.screen==='FREEDOM' ? freedomCharRect(winRect()) : charRect(winRect());
   return x>=cr.x && x<=cr.x+cr.w && y>=cr.y && y<=cr.y+cr.h;
 }
 /* 存档按钮：原来是 92×60 放在窗口左下角，先缩到 46×30，再按需求缩到 34×22。
@@ -680,7 +757,13 @@ function drawTitle(){
 /* ------------------------- XP 桌面 ------------------------- */
 function drawDesktop(){
   Dcover('desk', VIEW.x,VIEW.y,VIEW.w,VIEW.h, false);
-  for(let i=0;i<5;i++) drawFolder(i);
+  // Overwrite 分支：原 5 个文件夹图标合并，只留 18 岁文件夹并排到列首位
+  if(state.finale.overwrite){
+    drawMergedFolder();
+  } else {
+    for(let i=0;i<5;i++) drawFolder(i);
+  }
+  drawFinaleFiles();
   drawTaskbar();
   if(state.saveAnim>0){
     const t=state.saveAnim/24;
@@ -705,6 +788,36 @@ function drawFolder(i){
   ctextOutline(label, c.x+c.w/2, c.y+g.iconH+g.gap, 8,
         done?C.gold:(open?C.white:C.silver), 'center');
   reg('folder:'+i, c.x,c.y,c.w,c.h, ()=>{ if(open) openFolder(i); else lockedModal(i); });
+}
+/* Overwrite 分支：五个存档文件夹合并为一个 18 岁文件夹，排在列首位 */
+function drawMergedFolder(){
+  const c=folderCell(0), g=c.g, on=hoverKey==='folder:merged';
+  if(on){ Rf(c.x,c.y,c.w,c.h,'rgba(255,255,255,0.30)'); border(c.x,c.y,c.w,c.h,C.white,1); }
+  const ix=c.x+(c.w-g.iconW)/2;
+  D('folderDone18', ix, c.y, g.iconW, g.iconH, undefined, false);
+  ctextOutline('AGE 18 SAVE SLOT', c.x+c.w/2, c.y+g.iconH+g.gap, 8, C.gold, 'center');
+  reg('folder:merged', c.x,c.y,c.w,c.h, ()=>openFolder(4));
+}
+/* 桌面虚拟文件：Me.png / You.txt（仅游戏内虚拟文件，点击可预览，不触发浏览器下载） */
+function finaleFileRects(){
+  const g=folderGeom();
+  const w=Math.max(34,g.iconW*1.15), h=w*(157/128), gap=10;
+  const x=VIEW.x+VIEW.w*0.62, y=VIEW.y+18;
+  return state.finale.files.map((f,i)=>({file:f, x, y:y+i*(h+gap+12), w, h}));
+}
+function drawFinaleFiles(){
+  const rects=finaleFileRects();
+  for(const r of rects){
+    const f=r.file, on=hoverKey==='file:'+f.name;
+    if(on){ Rf(r.x-4,r.y-4,r.w+8,r.h+20,'rgba(255,255,255,0.30)'); border(r.x-4,r.y-4,r.w+8,r.h+20,C.white,1); }
+    D(f.type==='png'?'f_pngIcon':'f_txtIcon', r.x,r.y,r.w,r.h, undefined, false);
+    ctextOutline(f.name, r.x+r.w/2, r.y+r.h+3, 8, C.white, 'center');
+    reg('file:'+f.name, r.x-4,r.y-4,r.w+8,r.h+20, ()=>openFinaleFile(f));
+  }
+}
+function openFinaleFile(f){
+  if(f.type==='png') state.modal={kind:'mePreview',img:state.finale.meImg,name:f.name};
+  else state.modal={kind:'txtPreview',text:f.text,name:f.name};
 }
 /* 任务栏时钟：跟随系统真实时间，24 小时制 HH:MM。
    draw() 每帧调用 → 跨分钟自动刷新，无需定时器。 */
@@ -860,14 +973,20 @@ function drawTooltip(){
 /* 拖拽预览：半透明服饰图标跟随指针；从衣橱拖时高亮人物落点，
    从人物拖时提示「拖出去＝脱下」。文字全部英文，不进任何弹窗。 */
 function drawDrag(){
-  const d=state.drag; if(!d || state.screen!=='DRESSUP') return;
+  const d=state.drag; if(!d || (state.screen!=='DRESSUP' && state.screen!=='FREEDOM')) return;
+  if(d.from==='charMove') return;   // 只是挪动人物，不画跟随图标（也不要去读 d.item.age）
   // 不再给人物 / 拖拽图标画橘色描边框，只保留半透明图标跟随与文字提示
   const box=48;
   ctx.save(); ctx.globalAlpha=0.88;
-  Dfit(resolveKey(d.item,'icon'), d.x-box/2, d.y-box/2, box, box, true);
+  if(d.item.isChar && d.item.age!==undefined)
+    D('char'+AGES[d.item.age].age,d.x-box/2,d.y-box/2,box*(360/518),box,undefined,true);
+  else if(!d.item.isChar)
+    Dfit(resolveKey(d.item,'icon'), d.x-box/2, d.y-box/2, box, box, true);
   ctx.restore();
-  ctextOutline(d.from==='wardrobe'?'DROP ON ME TO WEAR':'DRAG OUT TO REMOVE',
-               d.x, d.y+box/2+4, 8, C.white, 'center');
+  const hint=d.from==='wardrobe'?'DROP ON ME TO WEAR'
+            :d.from==='bar'?(d.item.isChar?'DROP TO CHOOSE CHARACTER':'DROP ON ME TO WEAR')
+            :d.from==='charMove'?'':'DRAG OUT TO REMOVE';
+  if(hint) ctextOutline(hint,d.x,d.y+box/2+4,8,C.white,'center');
 }
 /* ---------------- 统一弹窗：一个窗口 = 标题栏(名称) + 上图片 + 下文字/选项 ----------------
  * 旧版 choice 物品会同时弹「详情」+「选项」两个窗口，描述还重复两遍；
@@ -1025,7 +1144,80 @@ function choose(item,yes){
 }
 function drawModal(){
   vBlock(null);
-  if(state.modal.kind==='info'){
+  const m=state.modal;
+  if(m.kind==='art'){
+    const r=artModalRect(m);
+    if(m.fade && m.fadeTick<MODAL_FADE_FRAMES){
+      // 粉色弹窗淡入期间不接受点击，避免过早跳过画面
+      D(m.img,r.x,r.y,r.w,r.h,Math.max(0,Math.min(1,m.fadeTick/MODAL_FADE_FRAMES)),false);
+      m.fadeTick+=frameStep;
+      return;
+    }
+    if(m.closeAnywhere) reg('art:any',r.x,r.y,r.w,r.h,closeModal);
+    D(m.img,r.x,r.y,r.w,r.h,undefined,false);
+    const brs=artButtonRects(m);
+    (m.buttons||[]).forEach(b=>{
+      const br=brs[b.key];
+      if(br && hoverKey===b.key) border(br.x,br.y,br.w,br.h,C.white,2);
+      reg(b.key,br.x,br.y,br.w,br.h,b.fn);
+    });
+    const xb={x:r.x+r.w*0.79,y:r.y+r.h*0.04,w:r.w*0.07,h:r.h*0.06};
+    reg('modal:x',xb.x,xb.y,xb.w,xb.h,closeModal);
+    return;
+  }
+  if(m.kind==='notepad'){
+    const r=notepadRect(), q=state.finale.question;
+    D('f_notepad',r.x,r.y,r.w,r.h,undefined,false);
+    if(q>=2 && q<=5){
+      // 先盖掉 Notepad 素材自带的问题 1，再贴随机选取的透明底问题图
+      Rf(r.x+r.w*0.05,r.y+r.h*0.345,r.w*0.90,r.h*0.065,'#fef5f6');
+      Dfit('f_q'+q,r.x+r.w*0.07,r.y+r.h*0.352,r.w*0.86,r.h*0.052,true);
+    }
+    const el=document.getElementById('answerBox');
+    const ans=(el && el.style.display!=='none') ? (el.value||'') : (state.finale.answer||'');
+    const input=notepadInputRect(r);
+    // 虚线框明确标出可输入区域；一旦开始打字就盖掉素材自带的居中提示文字
+    border(input.x,input.y,input.w,input.h,'rgba(214,116,158,0.55)',1);
+    if(ans) Rf(r.x+r.w*0.28,r.y+r.h*0.475,r.w*0.44,r.h*0.065,'#fef5f6');
+    const lines=notepadAnswerLines(input,ans);
+    lines.forEach((l,i)=>ctext(l,input.x+2,input.y+2+i*11,9,C.ink,'left',false));
+    // 像素风闪烁输入光标：空输入时停在输入框首行，有内容时跟随最后一行末尾
+    if(Math.floor(Date.now()/530)%2===0){
+      const cur=notepadCaretRect(r,ans);
+      Rf(cur.x,cur.y,cur.w,cur.h,C.ink);
+    }
+    const cvt=b=>({x:r.x+r.w*b[0],y:r.y+r.h*b[1],w:r.w*(b[2]-b[0]),h:r.h*(b[3]-b[1])});
+    const bs={save:cvt(NOTEPAD_BTN.save),skip:cvt(NOTEPAD_BTN.skip),x:cvt(NOTEPAD_BTN.x)};
+    if(hoverKey==='notepad:save') border(bs.save.x,bs.save.y,bs.save.w,bs.save.h,C.pinkD,1);
+    if(hoverKey==='notepad:skip') border(bs.skip.x,bs.skip.y,bs.skip.w,bs.skip.h,C.pinkD,1);
+    reg('notepad:save',bs.save.x,bs.save.y,bs.save.w,bs.save.h,()=>finishFinale(true));
+    reg('notepad:skip',bs.skip.x,bs.skip.y,bs.skip.w,bs.skip.h,()=>finishFinale(false));
+    reg('notepad:x',bs.x.x,bs.x.y,bs.x.w,bs.x.h,()=>finishFinale(false));
+    positionAnswerBox();
+    return;
+  }
+  if(m.kind==='mePreview'||m.kind==='txtPreview'){
+    const wide=m.kind==='txtPreview';
+    const w=Math.min(VIEW.w*(wide?0.58:0.48), wide?250:196), h=Math.min(VIEW.h*0.80,214);
+    const x=VIEW.x+(VIEW.w-w)/2, y=VIEW.y+(VIEW.h-h)/2;
+    bevel(x-2,y-14,w+4,h+16,C.silver);
+    Rf(x,y-12,w,12,C.blueD); Rf(x,y-12,w,2,C.blueL);
+    ctext(m.name+' — PREVIEW',x+6,y-10,8,C.white,'left',false);
+    // XP 传统右上角「X」关闭按钮，与换装窗口同一套样式，不再放 CLOSE 按钮
+    const xw=14,xh=14;
+    D('closeBtn',x+w-xw-3,y-13,xw,xh,undefined,false);
+    reg('modal:x',x+w-xw-5,y-14,xw+6,xh+4,closeModal);
+    Rf(x,y,w,h,C.white); border(x,y,w,h,C.ink,1);
+    if(m.kind==='mePreview'){
+      if(m.img && !IM._mePreview){ const i=new Image(); i.src=m.img; IM._mePreview=i; }
+      if(ready('_mePreview')) Dfit('_mePreview',x+6,y+6,w-12,h-12,true);
+    } else {
+      const lines=txtPreviewLines(m.text,w-16,8).slice(0,Math.floor((h-14)/11));
+      lines.forEach((l,i)=>{ if(l) ctext(l,x+8,y+8+i*11,8,C.ink,'left',false); });
+    }
+    return;
+  }
+  if(m.kind==='info'){
     // ABOUT 文案很长：宽弹窗 + 按真实字宽自动折行，高度随行数自适应
     const wide=!!state.modal.wide;
     const w=Math.min(VIEW.w*(wide?0.70:0.52), wide?336:220);
@@ -1074,73 +1266,489 @@ function saveSlot(){
   if(state.age+1<5) state.unlocked=Math.max(state.unlocked,state.age+2);
   state.saveAnim=24;
   state.screen='DESKTOP'; pauseMusic();
-  // 谢幕只在「首次集齐 5 个存档点」时播放一次。之后自由重玩期间回到前序
-  // 存档点换装再保存，只更新该存档并回到桌面，不重新触发结局滚动。
-  if(!state.endingShown && state.completed.every(Boolean)){
-    state.screen='ENDING'; state.endingTick=0; state.freePlay=true;
-    state.endingShown=true; state.saveAnim=0;
+  // 12.21 终章：首次完成 18 岁且集齐 5 个存档点 → Overwrite / Keep Both 分支。
+  // 之后自由重玩期间回到任意存档点换装再保存，只更新该存档并回桌面，不重播终章。
+  if(!state.endingShown && state.completed.every(Boolean) && state.age===4){
+    state.freePlay=true; state.endingShown=true; state.saveAnim=0;
+    startOverwriteDim();
   }
 }
 function freePlayAgain(){
   cancelDrag();
   state.screen='DESKTOP'; state.freePlay=true; state.unlocked=5;
   state.endingTick=0; state.modal=null;
+  state.finale.stage='none'; state.finale.endTick=0;
+  hideAnswerBox();
 }
 
-/* ------------------------- 结局 -------------------------
- * 设计稿：谢幕是「游戏界面内按顺序滚动展示图片1 → 图片2」，不是占满整屏。
- * 因此保留 XP 桌面与换装窗口，视口正好一张图大小，内容 = 图1 + 图2 竖排，
- * 滚动一个视口高：起点只见图1，终点只见图2。
- * END_FRAMES：原实现约 300 帧（≈5 秒）滚完，这里放慢 4 倍到 1200 帧。
- * ------------------------------------------------------------------- */
-const END_FRAMES = 1200;
-function endingScroll(){
-  const win=winRect(), vh=win.h-8;
-  return {win, vh, scroll: vh*Math.min(1, state.endingTick/END_FRAMES)};
+/* =====================================================================
+ * 12.21 新终章：Overwrite / Keep Both → 回忆滚动 → AGE — 自由换装
+ *               → Me.png / You.txt → Still Creating… 新谢幕
+ * ===================================================================== */
+/* ---------- 通用美术弹窗（自带浅蓝按钮的粉色提示框 / 引导框） ---------- */
+// 终章节奏按 60fps 等效帧计量，draw() 会按真实时间推进 frameStep，
+// 因此 120/144Hz 高刷屏不会把渐暗、滚动和停留意外加快。
+const DIM_FRAMES=96, DIM_HOLD_FRAMES=18, MODAL_FADE_FRAMES=48;
+function artModal(img,aspect,buttons,opts){
+  state.modal=Object.assign({kind:'art',img,aspect,buttons:buttons||[],fade:false,fadeTick:0},opts||{});
 }
-function drawEnding(){
-  // 桌面 / 五个存档点 / 任务栏仍在，只是被压暗；谢幕发生在换装窗口里
+function artModalRect(m){
+  const maxW=Math.min(VIEW.w*0.66,300), a=m.aspect||2;
+  let w=maxW, h=w/a, maxH=VIEW.h*0.84;
+  if(h>maxH){ h=maxH; w=h*a; }
+  return {x:VIEW.x+(VIEW.w-w)/2,y:VIEW.y+(VIEW.h-h)/2,w,h};
+}
+function artButtonRects(m){
+  const r=artModalRect(m), out={};
+  (m.buttons||[]).forEach(b=>{
+    out[b.key]={x:r.x+r.w*b.rect[0],y:r.y+r.h*b.rect[1],
+                w:r.w*(b.rect[2]-b.rect[0]),h:r.h*(b.rect[3]-b.rect[1])};
+  });
+  return out;
+}
+
+/* ---------- T1：18 岁最后一次 Save outfit → Overwrite Existing Save? ---------- */
+const OVERWRITE_BTN = {
+  overwrite:[0.1742,0.7456,0.3226,0.8432],
+  keepboth:[0.6565,0.7456,0.8048,0.8432],
+};
+function startOverwriteDim(){
+  state.finale.stage='dimming'; state.finale.dimTick=0;
+  state.modal=null; pauseMusic();
+}
+function drawDimming(){
+  const f=state.finale;
+  const a=0.60*Math.min(1,f.dimTick/DIM_FRAMES);
+  Rf(VIEW.x,VIEW.y,VIEW.w,VIEW.h,'rgba(10,14,32,'+a.toFixed(3)+')');
+  vBlock(null);
+  f.dimTick+=frameStep;
+  if(f.dimTick>=DIM_FRAMES+DIM_HOLD_FRAMES) openOverwriteModal();
+}
+function openOverwriteModal(){
+  state.finale.stage='overwrite';
+  artModal('f_overwrite',620/338,[
+    {key:'finale:overwrite',rect:OVERWRITE_BTN.overwrite,fn:()=>{
+      state.finale.overwrite=true; openScrollRecall();
+    }},
+    {key:'finale:keepboth',rect:OVERWRITE_BTN.keepboth,fn:()=>{
+      state.finale.overwrite=false; showAgePreviews();
+    }},
+  ],{fade:true});
+}
+
+/* ---------- T2：Keep Both 五个年龄保存过的人物预览依次展开 ---------- */
+const PREVIEW_FRAMES=70;
+function previewRect(){
+  // 五个人物并排且严格保持 360:518 原始比例：弹窗尽量铺宽，高度只留标签与按钮
+  const w=Math.min(VIEW.w*0.94,452), h=Math.min(VIEW.h*0.78,210);
+  return {x:VIEW.x+(VIEW.w-w)/2,y:VIEW.y+(VIEW.h-h)/2,w,h};
+}
+function previewCharRect(i){
+  const r=previewRect(), cw=r.w/5, ch=r.h-52, ratio=360/518;
+  const availW=cw-8, availH=ch-6;
+  const pw=Math.min(availW,availH*ratio), ph=pw/ratio;
+  return {x:r.x+i*cw+(cw-pw)/2, y:r.y+10+(availH-ph)/2, w:pw, h:ph};
+}
+function showAgePreviews(){
+  state.finale.stage='previews'; state.finale.previewTick=0;
+  state.modal=null; state.screen='PREVIEWS';
+}
+function drawSavedChar(i,saved,cr){
+  const base = saved && saved.makeup && saved.makeup[i] && ready('makeup'+AGES[i].age)
+             ? 'makeup'+AGES[i].age : 'char'+AGES[i].age;
+  D(base, cr.x,cr.y,cr.w,cr.h, undefined, true);
+  if(!saved) return;
+  const worn=WARDROBES[i].filter(x=>itemAvailable(x) && saved.worn[x.id]);
+  worn.filter(x=>!isBehind(x)).sort((a,b)=>layerZ(a,worn)-layerZ(b,worn)).forEach(x=>{
+    D(layerKeyOf(x), cr.x,cr.y,cr.w,cr.h, undefined, true);
+  });
+}
+function drawPreviews(){
   drawDesktop();
-  Rf(VIEW.x,VIEW.y,VIEW.w,VIEW.h,'rgba(10,14,32,0.42)');
-  const {win,scroll}=endingScroll();
-  // 与换装窗口一致的外框与标题栏
-  bevel(win.x-2,win.y-14,win.w+4,win.h+16,C.silver);
-  Rf(win.x,win.y-12,win.w,12,C.blueD); Rf(win.x,win.y-12,win.w,2,C.blueL);
-  ctext('SAVE SLOT  ·  THE END', win.x+6,win.y-10,8,C.white,'left',false,false);
-  const xw=14,xh=14;
-  D('closeBtn', win.x+win.w-xw-3, win.y-13, xw, xh, undefined, false);
-  // 视口：一张谢幕图大小；两张图上下拼接，只滚动一个视口高
-  const vx=win.x+4, vy=win.y+4, vw=win.w-8, vh=win.h-8;
+  Rf(VIEW.x,VIEW.y,VIEW.w,VIEW.h,'rgba(10,14,32,0.52)');
+  const r=previewRect();
+  bevel(r.x-2,r.y-14,r.w+4,r.h+16,C.silver);
+  Rf(r.x,r.y-12,r.w,12,C.blueD); Rf(r.x,r.y-12,r.w,2,C.blueL);
+  ctext('SAVED VERSIONS  ·  KEEP BOTH', r.x+6,r.y-10,8,C.white,'left',false);
+  Rf(r.x+2,r.y+2,r.w-4,r.h-4,C.skyL);
+  const shown=Math.min(5,Math.floor(state.finale.previewTick/12)+1);
+  const cw=r.w/5, ch=r.h-52;
+  for(let i=0;i<shown;i++){
+    const cx=r.x+i*cw;
+    border(cx+2,r.y+8,cw-4,ch+16,C.blueD,1);
+    drawSavedChar(i,state.saved[i],previewCharRect(i));
+    ctext('AGE '+AGES[i].age, cx+cw/2, r.y+ch+14, 8, C.blueD,'center',false);
+  }
+  const bx=r.x+r.w/2-34, by=r.y+r.h-20, bw=68, bh=16;
+  bevel(bx,by,bw,bh,C.gold); ctext('CONTINUE',bx+bw/2,by+4,9,C.ink,'center',false);
+  vBlock(null);
+  reg('finale:previewContinue',bx,by,bw,bh,()=>{ if(shown>=5) openScrollRecall(); });
+  if(state.finale.previewTick<PREVIEW_FRAMES) state.finale.previewTick+=frameStep;
+}
+
+/* ---------- T3：回忆滚动蓝色弹窗 + All age restrictions have been removed. ---------- */
+const RECALL_FRAMES=720, RECALL_HOLD_FRAMES=240;
+const RECALL_PAGES=['f_scItems1','f_scItems2','f_scGrow'];
+const RECALL_RATIO={'f_scItems1':720/480,'f_scItems2':720/739,'f_scGrow':720/480};
+const RESTRICTIONS_BTN=[0.4242,0.7464,0.5726,0.8643];
+function recallRect(){
+  const w=Math.min(VIEW.w*0.62,290), h=Math.min(VIEW.h*0.84,226);
+  return {x:VIEW.x+(VIEW.w-w)/2,y:VIEW.y+(VIEW.h-h)/2,w,h};
+}
+function openScrollRecall(){
+  state.finale.stage='recall'; state.finale.scrollTick=0; state.finale.holdTick=0;
+  state.modal=null; state.screen='RECALL'; pauseMusic();
+}
+function drawRecall(){
+  drawDesktop();
+  Rf(VIEW.x,VIEW.y,VIEW.w,VIEW.h,'rgba(10,14,32,0.48)');
+  const r=recallRect();
+  bevel(r.x-2,r.y-14,r.w+4,r.h+16,C.silver);
+  Rf(r.x,r.y-12,r.w,12,C.blueD); Rf(r.x,r.y-12,r.w,2,C.blueL);
+  ctext('SAVE SLOT  ·  MEMORIES', r.x+6,r.y-10,8,C.white,'left',false);
+  const vx=r.x+4,vy=r.y+4,vw=r.w-8,vh=r.h-8;
+  const total=RECALL_PAGES.reduce((s,k)=>s+vw/RECALL_RATIO[k],0);
+  const p=Math.min(1,state.finale.scrollTick/RECALL_FRAMES);
+  const ease=p*p*(3-2*p);   // 缓入缓出：最后一句 "Growing up..." 缓缓滑入
+  const scroll=Math.max(0,total-vh)*ease;
   ctx.save(); ctx.beginPath(); ctx.rect(vx,vy,vw,vh); ctx.clip();
-  D('endRoll1', vx, vy-scroll,      vw, vh, undefined, true);
-  D('endRoll2', vx, vy+vh-scroll,   vw, vh, undefined, true);
+  let y=vy-scroll;
+  RECALL_PAGES.forEach(k=>{ const ph=vw/RECALL_RATIO[k];
+    D(k,vx,y,vw,ph,undefined,true); y+=ph; });
   ctx.restore();
   border(vx,vy,vw,vh,C.ink,1);
-  state.endingTick++;
-  // 挡住桌面文件夹 / 任务栏的点击区（vBlock 最后注册，从后往前命中它）
   vBlock(null);
-  reg('end:x', win.x+win.w-xw-5, win.y-14, xw+6, xh+4, freePlayAgain);
-  // 滚到底才放出「Free play once again」：按钮图形来自滚动图片2 自带
-  if(scroll>=vh-0.5){
-    const bx=vx+vw*0.375, by=vy+vh*0.765, bw=vw*0.245, bh=vh*0.07;
-    reg('end:again',bx,by,bw,bh,freePlayAgain);
-    border(bx,by,bw,bh,C.pinkD,1);
-    if(hoverKey==='end:again' || Math.floor(tick/28)%2===0)
-      border(bx,by,bw,bh,C.gold,2);
+  const f=state.finale;
+  if(f.stage==='recall'){
+    reg('finale:recallSkip',vx,vy,vw,vh,openRestrictionsModal);
+    if(f.scrollTick<RECALL_FRAMES) f.scrollTick+=frameStep;
+    else if(f.holdTick<RECALL_HOLD_FRAMES) f.holdTick+=frameStep;
+    if(f.scrollTick>=RECALL_FRAMES && f.holdTick>=RECALL_HOLD_FRAMES) openRestrictionsModal();
+  }
+}
+function openRestrictionsModal(){
+  state.finale.stage='restrictions';
+  artModal('f_restrictions',620/280,[
+    {key:'finale:continue',rect:RESTRICTIONS_BTN,fn:enterFreedom},
+  ],{fade:true});
+}
+
+/* ---------- T4：AGE — 自由换装界面 ---------- */
+const FREEDOM_COLS=9, FREEDOM_ROWS=6;   // 54 格容纳 5 个人物 + 46 件物品
+// f_inventory 素材（9×6 格）实测奶油色内框归一化坐标，物品严格落在格内不压线
+const INV_CELL={x0:292/7784, dx:817/7784, w:658/7784,
+                y0:801/6165, dy:817/6165, h:658/6165};
+// f_bar5 素材（9 格裁成 5 格 + 箭头后 4229×934）实测 5 个奶油色内框归一化坐标
+const BAR_CELLS=[
+  [404/4229,557/4229],[1101/4229,556/4229],[1784/4229,557/4229],
+  [2467/4229,557/4229],[3151/4229,556/4229],
+];
+const BAR_CELL_Y=201/934, BAR_CELL_H=556/934;
+function freedomAllItems(){
+  const chars=AGES.map((a,i)=>({isChar:true,age:i,id:'char'+a.age,name:a.label}));
+  const items=[]; WARDROBES.forEach(list=>list.forEach(x=>items.push(x)));
+  return chars.concat(items);
+}
+function freedomBarRect(win){
+  // 5 格收起栏靠右且与展开面板右对齐，给圆台正前方的 This Is Me 按钮留出位置
+  const h=win.w*0.96*(94/700), w=h*(4229/934);
+  return {x:win.x+win.w-w-8, y:win.y+win.h-h-4, w, h};
+}
+function freedomInvRect(win){
+  const h=win.h*0.86, w=Math.min(win.w*0.72,h*(7784/6165));
+  return {x:win.x+win.w-w-8, y:win.y+win.h-h-8, w, h};
+}
+function freedomCharRect(win){
+  const ch=win.h*0.90, cw=ch*(360/518), pos=state.finale.charPos||{dx:0,dy:0};
+  // 与前四段换装完全同一套居中比例（按舞台宽计）：前四段 0.31、18 岁 0.285，
+  // 因为各年龄段立绘重心不同，统一用 0.285 会让前四段偏左。
+  const ratio=(state.finale.freeChar>=0 && state.finale.freeChar<4) ? 0.31 : 0.285;
+  const cx=win.x+(win.h*1.5)*ratio;
+  return {x:cx-cw/2+pos.dx, y:win.y+win.h*0.02+pos.dy, w:cw, h:ch};
+}
+function enterFreedom(){
+  state.screen='FREEDOM'; state.modal=null;
+  state.finale.stage='freedom'; state.finale.guideShown=false;
+  state.finale.inventoryOpen=false; state.finale.freeChar=-1;
+  state.finale.charPos=null;
+  state.worn={}; state.slotOwner={};   // 空舞台：默认不带入 18 岁立绘与服饰
+  state.muted=false; playMusic();      // T4 播放专属 BGM（Cassette Tape Dream）
+}
+function freedomThisIsMeRect(win){
+  // 与原保存按钮一致：圆台正前方底部中央（stage18 按 1.5 比例绘制，圆台中心 0.2995）
+  const w=52,h=21, cx=win.x+(win.h*1.5)*0.2995, cy=win.y+win.h*0.95;
+  return {x:cx-w/2, y:cy-h/2, w,h};
+}
+function drawFreedom(win){
+  vBlock(null);
+  Rf(VIEW.x,VIEW.y,VIEW.w,VIEW.h,'rgba(10,14,32,0.42)');
+  bevel(win.x-2,win.y-14,win.w+4,win.h+16,C.silver);
+  Rf(win.x,win.y-12,win.w,12,C.blueD); Rf(win.x,win.y-12,win.w,2,C.blueL);
+  ctext('SAVE SLOT  ·  AGE —',win.x+6,win.y-10,8,C.white,'left',false);
+  const xw=14,xh=14;
+  D('closeBtn',win.x+win.w-xw-3,win.y-13,xw,xh,undefined,false);
+  reg('win:close',win.x+win.w-xw-5,win.y-14,xw+6,xh+4,()=>{state.screen='DESKTOP';pauseMusic();});
+  ctx.save(); ctx.beginPath(); ctx.rect(win.x,win.y,win.w,win.h); ctx.clip();
+  Dcover('f_freeBg',win.x,win.y,win.w,win.h,true);
+  // 换妆台保持原始 1.5 比例，避免窗口拉宽后圆台被拉扁，并与人物中心对齐
+  D('stage18',win.x,win.y,win.h*1.5,win.h,undefined,true);
+  const cr=freedomCharRect(win), ci=state.finale.freeChar;
+  if(ci>=0){
+    const base=state.makeup[ci] && ready('makeup'+AGES[ci].age)
+              ? 'makeup'+AGES[ci].age : 'char'+AGES[ci].age;
+    const worn=WARDROBES.reduce((a,b)=>a.concat(b),[]).filter(x=>state.worn[x.id]);
+    const byZ=(a,b)=>layerZ(a,worn)-layerZ(b,worn);
+    const paint=x=>{
+      const p=PROP_PLACE[x.id];
+      if(p){ Dfit(layerKeyOf(x),win.x+win.w*p.x,win.y+win.h*p.y,win.w*p.w,win.h*p.h,true); return; }
+      const s=x.layerScale||1, dy=x.layerDY||0;
+      if(s===1) D(layerKeyOf(x),cr.x,cr.y+dy,cr.w,cr.h,undefined,true);
+      else { const dw=cr.w*s,dh=cr.h*s;
+             D(layerKeyOf(x),cr.x+(cr.w-dw)/2,cr.y+(cr.h-dh)/2+dy,dw,dh,undefined,true); }
+    };
+    worn.filter(isBehind).sort(byZ).forEach(paint);
+    D(base,cr.x,cr.y,cr.w,cr.h,undefined,true);
+    worn.filter(x=>!isBehind(x)).sort(byZ).forEach(paint);
+  }
+  ctx.restore();
+  border(win.x,win.y,win.w,win.h,C.ink,2);
+  const mb=16;
+  D('musicBtn',win.x+6,win.y+6,mb,mb,state.muted?0.45:1,false);
+  reg('scene:music',win.x+6,win.y+6,mb,mb,toggleMusic);
+  // 点 This Is Me 后右侧物品栏消失、人物保留，只留 Notepad 流程
+  if(state.finale.stage==='freedom'){
+    drawFreedomBar(win);
+    const sb=freedomThisIsMeRect(win);
+    D('f_thisIsMe',sb.x,sb.y,sb.w,sb.h,ci<0?0.45:1,false);
+    if(hoverKey==='scene:thisisme') border(sb.x,sb.y,sb.w,sb.h,C.gold,2);
+    reg('scene:thisisme',sb.x,sb.y,sb.w,sb.h,doThisIsMe);
+  }
+}
+function drawFreedomBar(win){
+  const all=freedomAllItems();
+  if(state.finale.inventoryOpen){
+    const ir=freedomInvRect(win);
+    D('f_inventory',ir.x,ir.y,ir.w,ir.h,undefined,false);
+    const cw=ir.w*INV_CELL.w, ch=ir.h*INV_CELL.h;
+    for(let i=0;i<all.length && i<FREEDOM_COLS*FREEDOM_ROWS;i++){
+      const col=i%FREEDOM_COLS, row=Math.floor(i/FREEDOM_COLS);
+      const x=ir.x+ir.w*(INV_CELL.x0+col*INV_CELL.dx);
+      const y=ir.y+ir.h*(INV_CELL.y0+row*INV_CELL.dy);
+      const it=all[i];
+      if(!wardrobeHidden(it)){
+        const p=Math.min(cw,ch)*0.06;
+        if(it.isChar) Dfit('char'+AGES[it.age].age,x+p,y+p,cw-2*p,ch-2*p,true);
+        else Dfit(resolveKey(it,'icon'),x+p,y+p,cw-2*p,ch-2*p,true);
+        if(state.worn[it.id]) border(x,y,cw,ch,C.gold,1);
+      }
+      reg('bar:'+it.id,x,y,cw,ch,()=>onFreedomItemClick(it));
+    }
+    const tx=ir.x+ir.w*0.922, ty=ir.y+ir.h*0.025, tw=ir.w*0.055, th=ir.h*0.06;
+    reg('bar:toggle',tx,ty,tw,th,()=>{state.finale.inventoryOpen=false;});
+  } else {
+    // f_bar5 素材自带 5 个奶油色格 + 右侧上下箭头：按逐格实测内框坐标对齐，杜绝越界
+    const br=freedomBarRect(win);
+    const quick=all.slice(0,5);
+    D('f_bar5',br.x,br.y,br.w,br.h,undefined,false);
+    for(let i=0;i<quick.length;i++){
+      const [bx,bw]=BAR_CELLS[i], it=quick[i];
+      const x=br.x+br.w*bx, y=br.y+br.h*BAR_CELL_Y;
+      const cw=br.w*bw, ch=br.h*BAR_CELL_H;
+      const p=Math.min(cw,ch)*0.10;
+      if(it.isChar) Dfit('char'+AGES[it.age].age,x+p,y+p,cw-2*p,ch-2*p,true);
+      else Dfit(resolveKey(it,'icon'),x+p,y+p,cw-2*p,ch-2*p,true);
+      if(state.worn[it.id]) border(x,y,cw,ch,C.gold,1);
+      reg('bar:'+it.id,x,y,cw,ch,()=>onFreedomItemClick(it));
+    }
+    const ax=br.x+br.w*0.90, aw=br.w*0.095;
+    reg('bar:toggle',ax,br.y+br.h*0.12,aw,br.h*0.78,
+        ()=>{state.finale.inventoryOpen=true;});
+  }
+}
+function onFreedomItemClick(it){
+  if(it.isChar){ state.finale.freeChar=it.age; state.finale.charPos=null; return; }
+  if(it.id==='a5_skirt'){
+    // 粉色蓬蓬裙专属弹窗
+    artModal('f_pinkSkirt',620/252,[],{closeAnywhere:true});
+    return;
+  }
+  if(it.kind==='makeup'){
+    if(state.finale.freeChar>=0) state.makeup[state.finale.freeChar]=!state.makeup[state.finale.freeChar];
+    return;
+  }
+  if(it.kind==='choice'){ openChoiceModal(it); return; }
+  if(it.kind==='popup'||it.kind==='display'||it.kind==='tip'){
+    if(state.finale.freeChar>=0) state.worn[it.id]=true;
+    openItemModal(it); return;
+  }
+}
+
+/* ---------- T5：This Is Me → Me.png + Untitled — Notepad + You.txt ---------- */
+const QUESTION_LINES=[
+  'WHAT DID YOU ONCE LOVE BUT FEEL TOO EMBARRASSED TO ADMIT?',
+  'WHAT WOULD YOU WEAR IF NOBODY WAS JUDGING YOU?',
+  'WHAT DO YOU MISS ABOUT YOUR YOUNGER SELF?',
+  'WHAT HAVE YOU GIVEN YOURSELF PERMISSION TO LOVE AGAIN?',
+  'WHAT WOULD YOU LIKE TO CARRY INTO YOUR FUTURE?',
+];
+const NOTEPAD_BTN={
+  save:[0.08,0.93,0.40,0.985],
+  skip:[0.68,0.93,0.92,0.985],
+  x:[0.88,0.012,0.96,0.050],
+};
+function notepadRect(){
+  const h=Math.min(VIEW.h*0.98,280), w=h*(480/901);
+  return {x:VIEW.x+(VIEW.w-w)/2,y:VIEW.y+(VIEW.h-h)/2,w,h};
+}
+function notepadInputRect(r){
+  // 可输入文字的空白区域：与素材中 [Please share your honest thoughts below] 对齐
+  return {x:r.x+r.w*0.08, y:r.y+r.h*0.48, w:r.w*0.84, h:r.h*0.39};
+}
+function notepadAnswerLines(input,ans){
+  const lines=[];
+  String(ans||'').split('\n').forEach(p=>{ wrap(p,input.w-5,9).forEach(l=>lines.push(l)); });
+  return lines.slice(0,Math.max(1,Math.floor((input.h-4)/11)));
+}
+function notepadCaretRect(r,ans){
+  const input=notepadInputRect(r), shown=notepadAnswerLines(input,ans), li=Math.max(0,shown.length-1);
+  ctx.font='9px '+FONT; ctx.textAlign='left'; ctx.textBaseline='top';
+  const cw=shown.length?ctx.measureText(shown[li]).width:0;
+  return {x:Math.min(input.x+2+cw,input.x+input.w-4), y:input.y+2+li*11, w:1.8, h:10};
+}
+function captureMe(){
+  try{
+    const c=document.createElement('canvas'); c.width=360; c.height=518;
+    const g=c.getContext('2d'); g.imageSmoothingEnabled=false;
+    const ci=state.finale.freeChar;
+    if(ci<0) return '';
+    const worn=WARDROBES.reduce((a,b)=>a.concat(b),[]).filter(x=>state.worn[x.id]);
+    const byZ=(a,b)=>layerZ(a,worn)-layerZ(b,worn);
+    const base=state.makeup[ci] && ready('makeup'+AGES[ci].age)
+              ? 'makeup'+AGES[ci].age : 'char'+AGES[ci].age;
+    if(ready(base)) g.drawImage(IM[base],0,0,360,518);
+    worn.filter(x=>!isBehind(x)).sort(byZ).forEach(x=>{
+      const k=layerKeyOf(x); if(ready(k)) g.drawImage(IM[k],0,0,360,518);
+    });
+    return c.toDataURL('image/png');
+  }catch(e){ return null; }
+}
+function doThisIsMe(){
+  if(state.finale.freeChar<0) return;   // 还没放人物，不能完成
+  cancelDrag();
+  state.finale.stage='thisisme';
+  state.finale.meImg=captureMe();
+  if(!state.finale.files.some(f=>f.name==='Me.png'))
+    state.finale.files.push({type:'png',name:'Me.png'});
+  state.finale.inventoryOpen=false;
+  // 五题洗牌抽取：一轮内 1~5 各出现一次，杜绝连续刷到素材自带的第 1 题
+  if(!state.finale.questionBag.length){
+    state.finale.questionBag=[1,2,3,4,5];
+    for(let i=state.finale.questionBag.length-1;i>0;i--){
+      const j=Math.floor(Math.random()*(i+1));
+      const t=state.finale.questionBag[i];
+      state.finale.questionBag[i]=state.finale.questionBag[j];
+      state.finale.questionBag[j]=t;
+    }
+  }
+  state.finale.question=state.finale.questionBag.pop();
+  state.finale.answer='';
+  state.modal={kind:'notepad'};
+  showAnswerBox();
+}
+function showAnswerBox(){
+  const el=document.getElementById('answerBox');
+  if(el){ el.value=state.finale.answer||''; el.style.display='block'; positionAnswerBox(); }
+}
+function hideAnswerBox(){
+  const el=document.getElementById('answerBox');
+  if(el){ el.style.display='none'; }
+}
+function positionAnswerBox(){
+  const el=document.getElementById('answerBox');
+  if(!el || el.style.display==='none') return;
+  const r=notepadRect(), inp=notepadInputRect(r);
+  const cr=canvas.getBoundingClientRect(), sc=VIEW.scale;
+  el.style.left=(cr.left+(inp.x-VIEW.x)*sc)+'px';
+  el.style.top=(cr.top+(inp.y-VIEW.y)*sc)+'px';
+  el.style.width=(inp.w*sc)+'px';
+  el.style.height=(inp.h*sc)+'px';
+  el.style.fontSize=Math.max(7,Math.round(9*sc))+'px';
+  el.style.lineHeight=(11*sc)+'px';
+}
+function notepadText(){
+  const q=QUESTION_LINES[Math.max(0,Math.min(4,state.finale.question-1))];
+  return "I've shown you the things I loved,\nthe things I left behind,\nand the things I found my way back to.\nand what about you?\n\n"+q+"\n\n"+(state.finale.answer||'');
+}
+function finishFinale(saveAnswer){
+  const el=document.getElementById('answerBox');
+  if(el) state.finale.answer=el.value||'';
+  hideAnswerBox();
+  if(saveAnswer && !state.finale.files.some(f=>f.name==='You.txt'))
+    state.finale.files.push({type:'txt',name:'You.txt',text:notepadText()});
+  state.finale.overwrite=false;    // 回桌面保留五个年龄文件夹 + Me.png / You.txt
+  state.finale.stage='ending'; state.finale.endTick=0;
+  state.screen='ENDING'; state.modal=null; pauseMusic();
+}
+
+/* ---------- T6：Still Creating… 新谢幕 ---------- */
+const END_FRAMES=360;
+const END_BTN={
+  play:[0.3764,0.7518,0.6222,0.8183],
+  desktop:[0.3764,0.8284,0.6222,0.8950],
+};
+function endingScroll(){
+  const win=winRect(), vh=win.h-8, vw=win.w-8;
+  const p1h=vw/(720/480), p2h=vw/(720/518);
+  const total=p1h+p2h, scroll=Math.max(0,total-vh)*Math.min(1,state.finale.endTick/END_FRAMES);
+  return {win,vx:win.x+4,vy:win.y+4,vw,vh,p1h,p2h,scroll};
+}
+function drawEnding(){
+  drawDesktop();
+  Rf(VIEW.x,VIEW.y,VIEW.w,VIEW.h,'rgba(10,14,32,0.42)');
+  const {win,vx,vy,vw,vh,p1h,p2h,scroll}=endingScroll();
+  bevel(win.x-2,win.y-14,win.w+4,win.h+16,C.silver);
+  Rf(win.x,win.y-12,win.w,12,C.blueD); Rf(win.x,win.y-12,win.w,2,C.blueL);
+  ctext('SAVE SLOT  ·  STILL CREATING…',win.x+6,win.y-10,8,C.white,'left',false);
+  ctx.save(); ctx.beginPath(); ctx.rect(vx,vy,vw,vh); ctx.clip();
+  D('f_scRoll1',vx,vy-scroll,vw,p1h,undefined,true);
+  const p2y=vy+p1h-scroll;
+  D('f_scRoll2',vx,p2y,vw,p2h,undefined,true);   // 署名已包含在 f_scRoll2 图片内，不再叠加文字
+  ctx.restore();
+  border(vx,vy,vw,vh,C.ink,1);
+  state.finale.endTick+=frameStep;
+  vBlock(null);
+  reg('end:skip',vx,vy,vw,vh,()=>{state.finale.endTick=END_FRAMES;});
+  if(state.finale.endTick>=END_FRAMES){
+    const cvt=b=>({x:vx+vw*b[0],y:p2y+p2h*b[1],w:vw*(b[2]-b[0]),h:p2h*(b[3]-b[1])});
+    const b1=cvt(END_BTN.play), b2=cvt(END_BTN.desktop);
+    reg('end:again',b1.x,b1.y,b1.w,b1.h,()=>{resetAll();});
+    reg('end:desktop',b2.x,b2.y,b2.w,b2.h,freePlayAgain);
+    if(hoverKey==='end:again') border(b1.x,b1.y,b1.w,b1.h,C.pinkD,1);
+    if(hoverKey==='end:desktop') border(b2.x,b2.y,b2.w,b2.h,C.pinkD,1);
   }
 }
 
 /* ------------------------- 主循环 ------------------------- */
-let tick=0, lastCursor='';
-function draw(){
+let tick=0, lastCursor='', lastFrameTS=null, frameStep=1;
+function draw(ts){
+  // 按真实时间推进终章动画；rAF 传时间戳，手工 draw()（回归测试）按 1 帧计
+  frameStep = (typeof ts==='number' && lastFrameTS!==null)
+    ? Math.min(3, Math.max(0.1,(ts-lastFrameTS)/16.6667)) : 1;
+  if(typeof ts==='number') lastFrameTS=ts;
   setTransform();
   regions=[];
   vFill(C.navy);
   if(state.screen==='TITLE') drawTitle();
   else if(state.screen==='ENDING') drawEnding();
+  else if(state.screen==='PREVIEWS') drawPreviews();
+  else if(state.screen==='RECALL') drawRecall();
+  else if(state.screen==='FREEDOM'){ drawDesktop(); drawFreedom(winRect()); }
+  else if(state.finale.stage==='dimming'){ drawDesktop(); drawDimming(); }
   else {
     drawDesktop();
     if(state.screen==='DRESSUP') drawDressup();
+    if(state.finale.stage==='overwrite')
+      Rf(VIEW.x,VIEW.y,VIEW.w,VIEW.h,'rgba(10,14,32,0.60)');
   }
   if(state.startMenu && state.screen==='DESKTOP'){
     vBlock(()=>{state.startMenu=false;});
@@ -1177,6 +1785,40 @@ canvas.addEventListener('pointermove',e=>{
 canvas.addEventListener('pointerdown',e=>{
   mouse=toCanvas(e);
   const r=hit(mouse.x,mouse.y);
+  // AGE — 自由换装：任意点击一次弹粉色引导窗，关闭后自由换装
+  if(state.screen==='FREEDOM' && !state.modal && !state.finale.guideShown
+     && state.finale.stage==='freedom'){
+    state.finale.guideShown=true;
+    artModal('f_whoSaid',620/280,[],{closeAnywhere:true});
+    return;
+  }
+  if(state.screen==='FREEDOM' && !state.modal && !state.startMenu
+     && state.finale.stage==='freedom'){
+    // ① 底部物品栏：人物与可穿戴物品均可拖出到画面
+    if(r && r.key.indexOf('bar:')===0 && r.key!=='bar:toggle'){
+      const id=r.key.slice(4);
+      const item=id.indexOf('char')===0
+        ? {isChar:true,age:AGES.findIndex(a=>a.age===Number(id.slice(4))),id}
+        : ITEM_BY_ID[id];
+      if(item){
+        beginDrag('bar',item,mouse.x,mouse.y);
+        try{ canvas.setPointerCapture(e.pointerId); }catch(_){}
+        return;
+      }
+    }
+    // ② 按住人物身上的服饰往外拖＝脱下；空手按人物＝挪动人物位置
+    if((!r || r.key==='view:block') && inChar(mouse.x,mouse.y)){
+      const worn=wornWearAt(mouse.x,mouse.y);
+      if(worn){
+        beginDrag('char',worn,mouse.x,mouse.y);
+        try{ canvas.setPointerCapture(e.pointerId); }catch(_){}
+        return;
+      }
+      beginDrag('charMove',{isChar:true},mouse.x,mouse.y);
+      try{ canvas.setPointerCapture(e.pointerId); }catch(_){}
+      return;
+    }
+  }
   if(state.screen==='DRESSUP' && !state.modal && !state.startMenu){
     // ① 衣橱里的可穿戴物品：按下即开始拖拽，不再「一点就穿上」
     if(r && r.key.indexOf('item:')===0){
@@ -1199,6 +1841,10 @@ canvas.addEventListener('pointerdown',e=>{
     }
   }
   if(r&&r.fn) r.fn();          // 其余物品、按钮、弹窗：保持单击交互
+  if(state.modal && state.modal.kind==='notepad'){
+    const el=document.getElementById('answerBox');
+    if(el) try{ el.focus(); }catch(_){}
+  }
 });
 canvas.addEventListener('pointerup',e=>{
   mouse=toCanvas(e);
@@ -1234,10 +1880,32 @@ window.PrincessGame = {
   get saveButton(){ return Object.assign({},SAVE_BTN); },
   get drag(){ return state.drag; },
   choiceRects, modalRect, choiceImageRect, itemDescRect, modalLowerRect, choiceBigImageRect, drawUnifiedModal,
+  get finale(){ return state.finale; },
+  get QUESTION_LINES(){ return QUESTION_LINES; },
+  get OVERWRITE_BTN(){ return OVERWRITE_BTN; },
+  get RESTRICTIONS_BTN(){ return RESTRICTIONS_BTN; },
+  get NOTEPAD_BTN(){ return NOTEPAD_BTN; },
+  get END_BTN(){ return END_BTN; },
+  get INV_CELL(){ return INV_CELL; },
+  get BAR_CELLS(){ return BAR_CELLS; },
+  get BAR_CELL_Y(){ return BAR_CELL_Y; },
+  get BAR_CELL_H(){ return BAR_CELL_H; },
+  get RECALL_FRAMES(){ return RECALL_FRAMES; },
+  get RECALL_HOLD_FRAMES(){ return RECALL_HOLD_FRAMES; },
+  get DIM_FRAMES(){ return DIM_FRAMES; },
+  get DIM_HOLD_FRAMES(){ return DIM_HOLD_FRAMES; },
+  get MODAL_FADE_FRAMES(){ return MODAL_FADE_FRAMES; },
   get endingFrames(){ return END_FRAMES; },
+  artModalRect, artButtonRects, notepadRect, notepadInputRect, notepadAnswerLines, notepadCaretRect, txtPreviewLines, previewRect, previewCharRect, recallRect,
+  freedomAllItems, freedomCharRect, freedomBarRect, freedomInvRect, freedomThisIsMeRect,
+  openOverwriteModal, showAgePreviews, openScrollRecall, openRestrictionsModal,
+  enterFreedom, doThisIsMe, finishFinale, captureMe, openFinaleFile,
+  drawFreedom, drawPreviews, drawRecall, drawEnding,
   get about(){ return ABOUT_LINES; },
-  isBehind, layerKeyOf, clockText,
-  charRect, inChar, saveBtnRect, folderGeom, folderCell, folderLabel,
+  isBehind, layerKeyOf, clockText, musicKey,
+  get audioSrc(){ return audio ? audio.src : ''; },
+  get audioMap(){ return AUDIO; },
+  charRect, inChar, saveBtnRect, folderGeom, folderCell, folderLabel, winRect,
   draggable, wardrobeHidden, wornWearList, wornWearAt, removeWear,
   beginDrag, moveDrag, endDrag, cancelDrag,
   setPixelDensity, resize,

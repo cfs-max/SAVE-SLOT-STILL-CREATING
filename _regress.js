@@ -37,7 +37,12 @@ function makeEnv(w, h, dpr) {
   };
   const sandbox = {
     console, Math, JSON, Object, Array, String, Number, Promise, RegExp, Date,
-    document:{ getElementById(id){ return id==='game' ? canvas : {addEventListener(){}, click(){}}; } },
+    document:{
+      getElementById(id){ return id==='game' ? canvas : {addEventListener(){}, click(){}, style:{}, value:'', focus(){}}; },
+      createElement(tag){ return tag==='canvas'
+        ? {width:0,height:0,getContext(){ return makeCtx(); },toDataURL(){ return 'data:image/png;base64,AA'; }}
+        : {}; },
+    },
     window: win,
     location: win.location,
     Image: FakeImage, Audio: FakeAudio, Blob: function(){}, URL: {createObjectURL(){ return 'blob:mock'; }},
@@ -104,7 +109,7 @@ function outsideChar(s){
   ok('5 个衣橱数量 4/7/6/11/18', counts.join(',')==='4,7,6,11,18', counts.join(','));
   ok('物品总数 46', counts.reduce((a,b)=>a+b,0)===46);
   ok('年龄段 5/8/12/15/18', G.AGES.map(a=>a.age).join(',')==='5,8,12,15,18');
-  ok('内联资源 160 项（新增项链图层+图标）', Object.keys(G.assets).length===160);
+  ok('内联资源 181 项（含 21 张 12.21 终章素材）', Object.keys(G.assets).length===181);
   ok('5 岁蓬蓬裙图标改用蓬蓬裙下身.png', !!G.assets.T_a5_skirt && !G.assets.T_skirt_item);
   ok('初始 TITLE / unlocked=1', G.state.screen==='TITLE' && G.state.unlocked===1);
 
@@ -170,26 +175,32 @@ function outsideChar(s){
   ok('包挂仍盖在托特包上', charm.z>tote.z);
   ok('蓝色鞋子盖在黄丝袜上', shoe.z>tights.z);
 
-  ok('谢幕滚动放慢 4 倍（1200 帧）', G.endingFrames===1200);
-  ok('谢幕用两张独立滚动图', !!G.assets.endRoll1 && !!G.assets.endRoll2 && !G.assets.endSheet);
-  s.state.screen='ENDING'; s.state.endingTick=0;
+  ok('新谢幕滚动 360 帧', G.endingFrames===360);
+  ok('新谢幕用 12.21 滚动页 01 / 02', !!G.assets.f_scRoll1 && !!G.assets.f_scRoll2);
+  s.state.screen='ENDING'; s.state.finale.endTick=0;
   const e0=s.endingScroll();
-  ok('谢幕起点只显示图片1', e0.scroll===0);
-  s.state.endingTick=Math.floor(G.endingFrames/2);
-  const e1=s.endingScroll();
-  ok('谢幕中点是两图交界', Math.abs(e1.scroll-e1.vh/2)<0.01);
-  s.state.endingTick=G.endingFrames;
+  ok('新谢幕起点不滚动', e0.scroll===0);
+  s.state.finale.endTick=G.endingFrames;
   const e2=s.endingScroll();
-  ok('谢幕终点只显示图片2', Math.abs(e2.scroll-e2.vh)<0.01);
-  ok('谢幕视口在换装窗口内', e2.win.w>0 && e2.vh>0 && e2.vh<e2.win.h);
-  s.draw();
+  ok('新谢幕滚到末页底部', e2.scroll>0 && Math.abs(e2.scroll-(e2.p1h+e2.p2h-e2.vh))<0.01);
+  ok('新谢幕视口在换装窗口内', e2.win.w>0 && e2.vh>0 && e2.vh<e2.win.h);
+  s.state.finale.endTick=0; s.draw();
   const v=G.view, r=s.hit(v.x+8+48, v.y+8+20);
   ok('结局仍保留桌面但拦截桌面点击', r && r.fn===null, r&&r.key);
-  s.state.endingTick=G.endingFrames; s.draw();
-  const w=s.winRect(), vw=w.w-8, vh=w.h-8;
-  const bx=w.x+4+vw*0.375+vw*0.245/2, by=w.y+4+vh*0.765+vh*0.07/2;
+  s.state.finale.endTick=G.endingFrames; s.draw();
+  const p2y=e2.vy+e2.p1h-e2.scroll;
+  const bPlay=G.END_BTN.play;
+  const bx=e2.vx+e2.vw*(bPlay[0]+bPlay[2])/2, by=p2y+e2.p2h*(bPlay[1]+bPlay[3])/2;
   const rr=s.hit(bx,by);
-  ok('滚到底出现 Free play once again 命中区', rr && rr.key==='end:again', rr&&rr.key);
+  ok('滚到底出现 Play Again 命中区', rr && rr.key==='end:again', rr&&rr.key);
+  const bDesk=G.END_BTN.desktop;
+  const dx=e2.vx+e2.vw*(bDesk[0]+bDesk[2])/2, dy=p2y+e2.p2h*(bDesk[1]+bDesk[3])/2;
+  ok('滚到底出现 Back to Desktop 命中区', s.hit(dx,dy) && s.hit(dx,dy).key==='end:desktop');
+  // 滚动页 02 压缩中间空白后：最后三行字落在弹窗中部，且与按钮保持适度间距
+  const shownTop=Math.max(0,1-e2.vh/e2.p2h), toView=y=>(y-shownTop)/(1-shownTop);
+  const t0=toView(3834/8998), t1=toView(4611/8998), b0=toView(G.END_BTN.play[1]);
+  ok('滚到底最后三行字落在弹窗中部', t0>0.30 && t1<0.55, t0.toFixed(3)+'~'+t1.toFixed(3));
+  ok('最后三行与按钮保留适度空白', b0-t1>0.15 && b0-t1<0.32, (b0-t1).toFixed(3));
 }
 
 /* ---------------- 2. 标题点击 → 桌面 ---------------- */
@@ -229,10 +240,11 @@ function outsideChar(s){
     s.saveSlot();
     if(i<4) ok('存档 '+(i+1)+' 后解锁下一个', s.state.unlocked===i+2, 'unlocked='+s.state.unlocked);
   }
-  ok('全部完成 → ENDING', s.state.screen==='ENDING');
+  ok('全部完成 → 首次进入渐暗过渡',
+     s.state.finale.stage==='dimming' && s.state.modal===null);
   ok('完成后进入自由重玩', s.state.freePlay===true && s.state.unlocked===5);
   s.freePlayAgain();
-  ok('Free play once again 回桌面且全解锁', s.state.screen==='DESKTOP' && s.folderOpen(4)===true);
+  ok('Play Again / Back to Desktop 回桌面且全解锁', s.state.screen==='DESKTOP' && s.folderOpen(4)===true);
 }
 
 /* ---------------- 4. 分支与存档 ---------------- */
@@ -926,8 +938,8 @@ function outsideChar(s){
   s.state.screen='DESKTOP';
   ok('初始未播放过谢幕', G.state.endingShown===false);
   for(let i=0;i<5;i++){ s.openFolder(i); s.saveSlot(); }
-  ok('首次集齐 5 个存档点 → 播放谢幕',
-     G.state.screen==='ENDING' && G.state.endingShown===true);
+  ok('首次集齐 5 个存档点 → 进入终章渐暗过渡',
+     G.state.finale.stage==='dimming' && G.state.endingShown===true);
   ok('首次播放后进入自由重玩', G.state.freePlay===true && G.state.unlocked===5);
   s.freePlayAgain();
   ok('Free play once again 回桌面', G.state.screen==='DESKTOP');
@@ -955,8 +967,8 @@ function outsideChar(s){
   s.resetAll();
   ok('RESTART 重置谢幕标志', G.state.endingShown===false);
   for(let i=0;i<5;i++){ s.openFolder(i); s.saveSlot(); }
-  ok('重新开始后仍能再次播放谢幕',
-     G.state.screen==='ENDING' && G.state.endingShown===true);
+  ok('重新开始后仍能再次触发终章',
+     G.state.finale.stage==='dimming' && G.state.endingShown===true);
 }
 
 
@@ -1215,6 +1227,327 @@ function outsideChar(s){
      !s.wardrobeHidden(daisy) && !s.wardrobeHidden(gem));
   ok('雏菊/宝石不会被误加入可拖脱列表',
      !s.wornWearList().some(x=>x.id==='a5_daisy'||x.id==='a8_gem'));
+}
+
+/* ---------------- 22. 12.21 新终章全流程 ---------------- */
+{
+  const env=makeEnv(1280,720,1), s=env.sandbox, G=s.PrincessGame;
+  const v=G.view;
+  const texts=[], painted=[];
+  const origFill=env.ctx.fillText, origDraw=env.ctx.drawImage;
+  env.ctx.fillText=function(t,x,y){ texts.push(String(t)); origFill.call(this,t,x,y); };
+  env.ctx.drawImage=function(img,x,y,w,h){ painted.push({img,x,y,w,h}); origDraw.apply(this,arguments); };
+
+  // 20 张终章素材全部内联
+  const fkeys=Object.keys(G.assets).filter(k=>k.indexOf('f_')===0);
+  ok('12.21 终章素材 21 张全部内联', fkeys.length===21, 'count='+fkeys.length);
+  ['f_overwrite','f_restrictions','f_whoSaid','f_pinkSkirt','f_thisIsMe',
+   'f_pngIcon','f_txtIcon','f_notepad','f_q2','f_q3','f_q4','f_q5',
+   'f_bar','f_bar5','f_inventory','f_freeBg','f_scRoll1','f_scRoll2',
+   'f_scItems1','f_scItems2','f_scGrow'].forEach(k=>{
+    ok('终章素材 '+k+' 存在', !!G.assets[k]);
+  });
+
+  // 集齐五个存档点 → 首次触发背景渐暗 → Overwrite Existing Save?
+  s.state.screen='DESKTOP';
+  for(let i=0;i<5;i++){ s.openFolder(i); s.saveSlot(); }
+  ok('18 岁最后一次 Save outfit → 先背景渐暗，不立刻弹窗',
+     s.state.finale.stage==='dimming' && s.state.modal===null);
+  s.draw();
+  ok('背景渐暗阶段拦截点击', G.regions.some(r=>r.key==='view:block'));
+  s.state.finale.dimTick=G.DIM_FRAMES+G.DIM_HOLD_FRAMES-1; s.draw();
+  ok('渐暗结束 → Overwrite 弹窗淡入',
+     s.state.finale.stage==='overwrite' && s.state.modal
+     && s.state.modal.kind==='art' && s.state.modal.img==='f_overwrite'
+     && s.state.modal.fade===true);
+  s.draw();
+  ok('淡入未完成时不出现按钮', !G.regions.some(r=>r.key==='finale:overwrite'));
+  s.state.modal.fadeTick=G.MODAL_FADE_FRAMES; s.draw();
+  const mr=G.artModalRect(s.state.modal), brs=G.artButtonRects(s.state.modal);
+  ok('Overwrite 弹窗按钮命中区来自素材实测坐标',
+     brs['finale:overwrite'] && brs['finale:keepboth']
+     && brs['finale:keepboth'].x>brs['finale:overwrite'].x);
+  ok('Overwrite 弹窗绘制 f_overwrite 素材',
+     painted.some(p=>p.img && p.img.src===G.assets.f_overwrite));
+
+  // 分支 A：Overwrite → 五文件夹合并为 18 岁一个排首位 + 回忆滚动
+  clickAt(env, brs['finale:overwrite'].x+brs['finale:overwrite'].w/2,
+               brs['finale:overwrite'].y+brs['finale:overwrite'].h/2);
+  ok('Overwrite 分支：桌面五文件夹合并',
+     s.state.finale.overwrite===true && s.state.finale.stage==='recall'
+     && s.state.screen==='RECALL');
+  s.state.screen='DESKTOP'; s.draw();
+  ok('合并后桌面只有 18 岁文件夹在首位',
+     G.regions.filter(r=>/^folder:/.test(r.key)).length===1
+     && G.regions.some(r=>r.key==='folder:merged'));
+  ok('合并文件夹点击可打开 18 岁存档',
+     !!G.regions.find(r=>r.key==='folder:merged').fn);
+  s.openScrollRecall();
+
+  // 回忆滚动：3 张回忆页 → "Growing up..." 停留 → All age restrictions have been removed.
+  ok('回忆滚动起点 scrollTick=0', s.state.finale.scrollTick===0);
+  s.state.finale.scrollTick=G.RECALL_FRAMES;
+  s.draw();
+  ok('滚到底先停留展示 Growing up，不立刻弹粉色框',
+     s.state.finale.stage==='recall' && s.state.modal===null
+     && s.state.finale.holdTick<G.RECALL_HOLD_FRAMES);
+  s.state.finale.holdTick=G.RECALL_HOLD_FRAMES-1; s.draw();
+  ok('停留结束 → All age restrictions 粉色框淡入',
+     s.state.finale.stage==='restrictions' && s.state.modal
+     && s.state.modal.img==='f_restrictions' && s.state.modal.fade===true);
+  s.draw();
+  ok('粉色框淡入期间拦截按钮', !G.regions.some(r=>r.key==='finale:continue'));
+  s.state.modal.fadeTick=G.MODAL_FADE_FRAMES; s.draw();
+  const rr=G.artModalRect(s.state.modal), rbs=G.artButtonRects(s.state.modal);
+  clickAt(env,rbs['finale:continue'].x+rbs['finale:continue'].w/2,
+               rbs['finale:continue'].y+rbs['finale:continue'].h/2);
+  ok('Continue → AGE — 自由换装界面',
+     s.state.screen==='FREEDOM' && s.state.finale.stage==='freedom'
+     && s.state.finale.guideShown===false);
+
+  // 分支 B：Keep Both 五年龄预览依次展开
+  s.openOverwriteModal();
+  s.state.modal.fadeTick=G.MODAL_FADE_FRAMES; s.draw();
+  const brs2=G.artButtonRects(s.state.modal);
+  clickAt(env,brs2['finale:keepboth'].x+brs2['finale:keepboth'].w/2,
+               brs2['finale:keepboth'].y+brs2['finale:keepboth'].h/2);
+  ok('Keep Both 分支：不合并文件夹，进入五年龄预览',
+     s.state.finale.overwrite===false && s.state.screen==='PREVIEWS'
+     && s.state.finale.stage==='previews');
+  s.state.finale.previewTick=70; s.draw();
+  ok('预览展开后提供 Continue 按钮',
+     G.regions.some(r=>r.key==='finale:previewContinue'));
+  const pv=G.previewRect();
+  ok('Keep Both 预览弹窗铺宽到上限 452',
+     Math.abs(pv.w-Math.min(G.view.w*0.94,452))<0.01 && pv.w>400);
+  const pcr=G.previewCharRect(0);
+  ok('五个年龄预览人物保持 360:518 原始比例不变形',
+     Math.abs(pcr.w/pcr.h-360/518)<0.01);
+  ok('预览人物各自落在对应格内',
+     [0,1,2,3,4].every(i=>{const c=G.previewCharRect(i);
+       return c.x>=pv.x+i*pv.w/5 && c.x+c.w<=pv.x+(i+1)*pv.w/5;}));
+  clickAt(env,pv.x+pv.w/2,pv.y+pv.h-14);
+  ok('预览 Continue 汇入同一回忆滚动',
+     s.state.screen==='RECALL' && s.state.finale.stage==='recall');
+
+  // AGE — 自由换装：标题、首次点击引导窗、物品栏数量、无 tooltip
+  s.enterFreedom(); s.draw();
+  ok('T4 使用专属 BGM 曲目 T4', G.musicKey()==='T4');
+  ok('Cassette Tape Dream 已内联为 T4 音轨',
+     typeof G.audioMap.T4==='string' && G.audioMap.T4.length>1000000);
+  ok('T4 进入后自动播放专属 BGM',
+     s.state.muted===false && G.audioSrc.indexOf('blob:mock')>=0);
+  ok('AGE — 标题栏替换 AGE 18', texts.indexOf('SAVE SLOT  ·  AGE —')>=0);
+  ok('自由换装合并 5 个人物 + 46 件物品 = 51 项', G.freedomAllItems().length===51);
+  ok('折叠态物品栏有 5 格快捷命中区（5 个人物入口）',
+     G.regions.filter(r=>/^bar:/.test(r.key) && r.key!=='bar:toggle').length===5);
+  ok('自由换装取消悬停透明介绍窗', s.state.tip===null && !G.regions.some(r=>r.key==='item:a5_skirt'));
+  ok('保存按钮换为 This Is Me 素材', !!G.assets.f_thisIsMe);
+  clickAt(env,v.x+v.w*0.30,v.y+v.h*0.35);
+  ok('任意点击一次弹粉色引导窗 Who said…',
+     s.state.modal && s.state.modal.img==='f_whoSaid' && s.state.finale.guideShown===true);
+  clickAt(env,v.x+v.w*0.5,v.y+v.h*0.5);
+  ok('点击关闭引导窗后可自由换装', s.state.modal===null);
+
+  // 收起态 5 格命中区逐格对齐 f_bar5 素材实测奶油色内框
+  const quickRegions=G.regions.filter(r=>/^bar:/.test(r.key) && r.key!=='bar:toggle');
+  const t4barWin=G.winRect(), br=G.freedomBarRect(t4barWin);
+  ok('收起态 5 格全部对齐 f_bar5 实测内框', quickRegions.length===5 && quickRegions.every((r,i)=>{
+    const [bx,bw]=G.BAR_CELLS[i];
+    return Math.abs(r.x-(br.x+br.w*bx))<0.01
+        && Math.abs(r.y-(br.y+br.h*G.BAR_CELL_Y))<0.01
+        && Math.abs(r.w-br.w*bw)<0.01
+        && Math.abs(r.h-br.h*G.BAR_CELL_H)<0.01;
+  }));
+  const t4me=G.freedomThisIsMeRect(t4barWin);
+  ok('This Is Me 回到原保存按钮位置（圆台正前方底部）',
+     Math.abs((t4me.x+t4me.w/2-t4barWin.x)/(t4barWin.h*1.5)-0.2995)<0.001
+     && Math.abs((t4me.y+t4me.h/2-t4barWin.y)/t4barWin.h-0.95)<0.001);
+  ok('5 格收起栏靠右，不与 This Is Me 重叠', t4me.x+t4me.w < br.x);
+  ok('T4 窗口单独拉宽（96% 视口宽）', Math.abs(t4barWin.w-v.w*0.96)<0.01);
+
+  // 展开物品栏：51 项全部可见，收起按钮可用
+  const tgr=G.regions.find(r=>r.key==='bar:toggle');
+  clickAt(env,tgr.x+tgr.w/2,tgr.y+tgr.h/2);
+  ok('点击箭头展开全部物品栏', s.state.finale.inventoryOpen===true);
+  s.draw();
+  const invRegions=G.regions.filter(r=>/^bar:/.test(r.key) && r.key!=='bar:toggle');
+  ok('展开态可命中全部 51 项', invRegions.length===51);
+  const ir=G.freedomInvRect(G.winRect());
+  // 展开态每个命中区都严格落在素材 9×6 格子的奶油色内框中，不再压格线
+  const ic=G.INV_CELL;
+  ok('展开态 51 格全部对齐素材内框', invRegions.every((r,i)=>{
+    const cw=ir.w*ic.w, ch=ir.h*ic.h;
+    const cx=ir.x+ir.w*(ic.x0+(i%9)*ic.dx), cy=ir.y+ir.h*(ic.y0+Math.floor(i/9)*ic.dy);
+    return Math.abs(r.x-cx)<0.01 && Math.abs(r.y-cy)<0.01
+        && Math.abs(r.w-cw)<0.01 && Math.abs(r.h-ch)<0.01;
+  }));
+  ok('展开态含五个年龄段人物入口',
+     [0,1,2,3,4].every(i=>G.regions.some(r=>r.key==='bar:char'+G.AGES[i].age)));
+  const crForInv=G.freedomCharRect(G.winRect());
+  ok('展开物品栏不遮挡人物立绘', crForInv.x+crForInv.w < ir.x);
+  // 人物在化妆台上的落脚点与前四段完全一致：前四段 0.31、18 岁 0.285（按舞台宽计）
+  const t4win=G.winRect();
+  [0,1,2,3,4].forEach(ci=>{
+    const ratio=ci<4 ? 0.31 : 0.285;
+    s.state.finale.freeChar=ci;
+    const r=G.freedomCharRect(t4win);
+    ok('T4 '+G.AGES[ci].age+' 岁人物居中比例同常规换装 '+ratio,
+       Math.abs((r.x+r.w/2-t4win.x)/(t4win.h*1.5)-ratio)<0.001);
+  });
+  s.state.finale.freeChar=-1;
+  const closeInv=G.regions.find(r=>r.key==='bar:toggle');
+  clickAt(env,closeInv.x+closeInv.w/2,closeInv.y+closeInv.h/2);
+  ok('展开态可收起物品栏', s.state.finale.inventoryOpen===false);
+  s.draw();
+  ok('收起态保留 5 个年龄段人物入口',
+     [0,1,2,3,4].every(i=>G.regions.some(r=>r.key==='bar:char'+G.AGES[i].age)));
+  s.state.finale.inventoryOpen=true; s.draw();
+
+  // 粉色蓬蓬裙专属弹窗
+  s.draw();
+  const skirt=G.regions.find(r=>r.key==='bar:a5_skirt');
+  tapAt(env,skirt.x+skirt.w/2,skirt.y+skirt.h/2);
+  ok('点击粉色蓬蓬裙弹专属粉色弹窗',
+     s.state.modal && s.state.modal.img==='f_pinkSkirt');
+  clickAt(env,v.x+v.w*0.5,v.y+v.h*0.5);
+  ok('蓬蓬裙弹窗点任意处关闭', s.state.modal===null);
+
+  ok('进入 T4 默认空舞台：无人物、无服饰',
+     s.state.finale.freeChar===-1 && Object.keys(s.state.worn).length===0);
+
+  // 拖拽人物 / 服饰
+  const barChar=G.regions.find(r=>r.key==='bar:char5');
+  const cr=G.freedomCharRect(G.winRect());
+  dragAt(env,barChar.x+barChar.w/2,barChar.y+barChar.h/2,cr.x+cr.w/2,cr.y+cr.h/2);
+  ok('拖人物到画面可切换人物年龄段', s.state.finale.freeChar===0);
+  const teeReg=G.regions.find(r=>r.key==='bar:a5_top');
+  dragAt(env,teeReg.x+teeReg.w/2,teeReg.y+teeReg.h/2,cr.x+cr.w/2,cr.y+cr.h/2);
+  ok('自由换装可直接拖拽穿戴跨年龄服饰', s.state.worn['a5_top']===true);
+  // 同槽替换 + 从人物拖出脱下（跨年龄服饰也要认）
+  s.state.finale.inventoryOpen=true; s.draw();
+  const all=G.freedomAllItems();
+  const invCellPos=(id)=>{
+    const i=all.findIndex(x=>x.id===id), ir=G.freedomInvRect(G.winRect()), ic=G.INV_CELL;
+    return [ir.x+ir.w*(ic.x0+(i%9)*ic.dx+ic.w/2), ir.y+ir.h*(ic.y0+Math.floor(i/9)*ic.dy+ic.h/2)];
+  };
+  dragAt(env,...invCellPos('a15_blacktee'),cr.x+cr.w/2,cr.y+cr.h/2);
+  ok('自由换装同槽新服饰可替换已穿服饰',
+     s.state.worn['a15_blacktee']===true && !s.state.worn['a5_top']);
+  s.state.finale.inventoryOpen=false; s.draw();
+  dragAt(env,cr.x+cr.w/2,cr.y+cr.h/2,cr.x-30,cr.y+cr.h/2);
+  ok('自由换装可从人物拖出脱下跨年龄服饰', !s.state.worn['a15_blacktee']);
+  // 回归冻结 bug：空手挪动人物时 drawDrag 不再读 d.item.age 抛异常
+  dragAt(env,cr.x+cr.w/2,cr.y+cr.h/2,cr.x+cr.w/2+12,cr.y+cr.h/2);
+  ok('挪动人物位置不会抛异常卡死画布',
+     s.state.finale.charPos && s.state.finale.charPos.dx===12 && s.state.drag===null);
+
+  // This Is Me → Me.png + Notepad 随机问题 + You.txt
+  s.state.finale.freeChar=4;
+  s.state.finale.stage='freedom';
+  s.draw();
+  const tib=G.freedomThisIsMeRect(G.winRect());
+  clickAt(env,tib.x+tib.w/2,tib.y+tib.h/2);
+  ok('This Is Me 生成 Me.png 虚拟桌面文件',
+     s.state.finale.files.some(f=>f.name==='Me.png' && f.type==='png')
+     && s.state.finale.stage==='thisisme');
+  ok('Me.png 内含装扮人物 PNG 数据', /^data:image\/png/.test(s.state.finale.meImg||''));
+  ok('随后弹出 Untitled — Notepad', s.state.modal && s.state.modal.kind==='notepad');
+  ok('随机问题落在 1~5 范围内', s.state.finale.question>=1 && s.state.finale.question<=5);
+  ok('5 条随机问题文案齐全', G.QUESTION_LINES.length===5);
+  // 五题洗牌袋：连续 5 次进入 Notepad 恰好 1~5 各出现一次，不连着重复
+  const seen=[];
+  s.state.finale.questionBag=[];   // 从新的一轮洗牌开始验证
+  for(let i=0;i<5;i++){
+    s.state.finale.stage='freedom';
+    s.doThisIsMe();
+    seen.push(s.state.finale.question);
+  }
+  ok('五题洗牌轮换：连续五次 1~5 各出现一次',
+     seen.slice().sort((a,b)=>a-b).join(',')==='1,2,3,4,5');
+  // 输入区与闪烁输入光标
+  ok('Notepad 窗口放大（较旧版 248 更高）',
+     G.notepadRect().h>248 && Math.abs(G.notepadRect().h-Math.min(G.view.h*0.98,280))<0.01);
+  const inp=G.notepadInputRect(G.notepadRect());
+  const cur=G.notepadCaretRect(G.notepadRect(),'');
+  ok('Notepad 输入区落在窗口内且足够宽',
+     inp.w>G.notepadRect().w*0.8 && inp.h>G.notepadRect().h*0.35
+     && inp.x>G.notepadRect().x && inp.y>G.notepadRect().y);
+  ok('输入光标位于可输入区首行',
+     cur.x>=inp.x && cur.x<inp.x+6 && cur.y>=inp.y && cur.y<inp.y+6 && cur.h>=7);
+  const cur2=G.notepadCaretRect(G.notepadRect(),'a long honest answer here');
+  ok('输入光标随已输入文字移动', cur2.x>cur.x+10 && cur2.x<inp.x+inp.w && cur2.y>cur.y);
+  const zh='阿萨德哈看见活动卡好健康啊还是肯德基好按时打算打算的';
+  const zhLines=G.notepadAnswerLines(inp,zh);
+  ok('中文无空格长句在输入区内自动换行', zhLines.length>=2);
+  ok('中文每行宽度均不超过输入区', zhLines.every(l=>l.length*9*0.62<=inp.w-5));
+  s.draw();
+  ok('物品栏消失、人物保留', !G.regions.some(r=>/^bar:/.test(r.key)));
+  const nr=G.notepadRect(), nb=G.NOTEPAD_BTN;
+  const saveX=nr.x+nr.w*(nb.save[0]+nb.save[2])/2;
+  const saveY=nr.y+nr.h*(nb.save[1]+nb.save[3])/2;
+  const skipX=nr.x+nr.w*(nb.skip[0]+nb.skip[2])/2;
+  const skipY=nr.y+nr.h*(nb.skip[1]+nb.skip[3])/2;
+  clickAt(env,saveX,saveY);
+  ok('Save My Answer 生成 You.txt 并进入新谢幕',
+     s.state.finale.files.some(f=>f.name==='You.txt' && f.type==='txt')
+     && s.state.screen==='ENDING' && s.state.modal===null);
+  ok('新谢幕桌面恢复五个年龄文件夹 + Me.png / You.txt', (()=>{
+     s.state.screen='DESKTOP'; s.draw();
+     return G.regions.filter(r=>/^folder:/.test(r.key)).length===5
+         && G.regions.some(r=>r.key==='file:Me.png')
+         && G.regions.some(r=>r.key==='file:You.txt');
+   })());
+  clickAt(env,G.regions.find(r=>r.key==='file:Me.png').x+10,
+               G.regions.find(r=>r.key==='file:Me.png').y+10);
+  ok('点击 Me.png 可预览装扮图片',
+     s.state.modal && s.state.modal.kind==='mePreview' && !!s.state.modal.img);
+  s.draw();
+  const meX=G.regions.find(r=>r.key==='modal:x');
+  ok('Me.png 预览弹窗只用标题栏右上角 XP X 按钮，无 CLOSE 按钮',
+     !G.regions.some(r=>r.key==='modal:ok') && !!meX
+     && meX.x>G.view.x+G.view.w*0.5 && meX.y<G.view.y+G.view.h/2);
+  clickAt(env,meX.x+meX.w/2,meX.y+meX.h/2);
+  ok('点右上角 X 可关闭 Me.png 预览', s.state.modal===null);
+  clickAt(env,G.regions.find(r=>r.key==='file:You.txt').x+10,
+               G.regions.find(r=>r.key==='file:You.txt').y+10);
+  ok('点击 You.txt 可预览回答文本',
+     s.state.modal && s.state.modal.kind==='txtPreview' && /what about you/i.test(s.state.modal.text));
+  s.draw();
+  ok('You.txt 预览弹窗同样只有右上角 X 按钮',
+     !G.regions.some(r=>r.key==='modal:ok') && !!G.regions.find(r=>r.key==='modal:x'));
+  const tl=G.txtPreviewLines(s.state.modal.text+'MY ANSWER',250-16,8);
+  ok('You.txt 按原始段落换行（两段提问 + 一段输入，段间空行保留）',
+     tl.slice(0,5).join('|')==="I've shown you the things I loved,|the things I left behind,|and the things I found my way back to.|and what about you?|"
+     && tl.filter(l=>l==='').length===2 && tl[tl.length-1]==='MY ANSWER');
+  s.closeModal();
+
+  // Skip 分支：不生成 You.txt
+  s.state.finale.files=[{type:'png',name:'Me.png'}];
+  s.state.modal={kind:'notepad'}; s.state.finale.question=2;
+  s.draw();
+  clickAt(env,skipX,skipY);
+  ok('Skip 关闭 Notepad 且不生成 You.txt',
+     s.state.modal===null && !s.state.finale.files.some(f=>f.name==='You.txt')
+     && s.state.screen==='ENDING');
+
+  // Still Creating… 新谢幕：署名 + 两按钮
+  s.state.finale.endTick=G.endingFrames;
+  texts.length=0; s.draw();
+  ok('新谢幕不叠加蓝色署名文字（署名已包含在 f_scRoll2 图片内）',
+     !texts.some(t=>t.indexOf('Concept, Design & Illustration by Cindy')>=0));
+  ok('新谢幕提供 Play Again / Back to Desktop 按钮',
+     G.regions.some(r=>r.key==='end:again') && G.regions.some(r=>r.key==='end:desktop'));
+  const deskBtn=G.regions.find(r=>r.key==='end:desktop');
+  clickAt(env,deskBtn.x+deskBtn.w/2,deskBtn.y+deskBtn.h/2);
+  ok('Back to Desktop 回桌面且保留虚拟文件',
+     s.state.screen==='DESKTOP' && s.state.finale.files.some(f=>f.name==='Me.png'));
+  s.state.finale.endTick=G.endingFrames; s.state.screen='ENDING'; s.draw();
+  const again=G.regions.find(r=>r.key==='end:again');
+  clickAt(env,again.x+again.w/2,again.y+again.h/2);
+  ok('Play Again 重置全部进度', s.state.screen==='TITLE' && s.state.finale.files.length===0);
+
+  env.ctx.fillText=origFill; env.ctx.drawImage=origDraw;
 }
 
 console.log('\n全部通过：'+pass+' 项断言');

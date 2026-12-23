@@ -7,6 +7,7 @@ import os, io, base64, json, re, sys, shutil
 from PIL import Image, ImageChops
 
 ROOT = r"D:\下载\换装\网页游戏\游戏界面基础素材图"
+NEW  = r"D:\下载\换装\新修改源文件12.21\新修改源文件12.21"
 WORK = r"C:\Users\陈福圣\WorkBuddy\2026-11-02-08-47-09"
 DL   = r"C:\Users\陈福圣\Downloads"
 
@@ -130,6 +131,126 @@ for key, rel, fmt, q, size, lossless in ui:
 for age in [5, 8, 12, 15, 18]:
     put('folderDone%d' % age,
         load('%d岁存档.png' % age), fmt='WEBP', q=92, lossless=True)
+
+# ---------- 12.21 新终章素材 ----------
+# 设计稿原图分辨率极高（滚动页 12500x8334、道具栏展开图 7000x6165），
+# 先按白底紧裁掉四周留白，再等比缩到窗口实际所需宽度后内联，避免单文件膨胀。
+def new_load(name):
+    return Image.open(os.path.join(NEW, name)).convert('RGBA')
+
+def fit_width(img, maxw):
+    if img.width > maxw:
+        h = max(1, round(img.height * maxw / img.width))
+        img = img.resize((maxw, h), Image.LANCZOS)
+    return img
+
+def expand_inventory_9cols(img):
+    """把 8×6 空物品栏扩成 9×6（51 项全部一格一件），保留原有像素风格。
+    复制第 8 列作为第 9 列，删除原右上角关闭按钮并在新右上角复原；
+    成品已裁掉左侧 33px 白边，格位归一化坐标见 _game_template.html 的 INV_CELL。"""
+    PITCH = 817
+    W, H = img.size
+    NW = W + PITCH
+    out = Image.new('RGBA', (NW, H), img.getpixel((6900, 3000)))
+    out.paste(img, (0, 0))
+    out.paste(img.crop((5200, 150, 5550, 540)), (6395, 150))       # 盖掉原关闭按钮
+    out.paste(img.crop((6003, 0, 6967, H)), (6003 + PITCH, 0))     # 新增第 9 列 + 右移关闭按钮
+    out.paste(img.crop((6000, 590, 6967, 640)), (6967, 590))       # 延长表头分隔线
+    return out.crop((33, 0, NW, H))
+
+def shrink_bar_5cols(img):
+    """把 9 格紧裁物品栏缩成 5 格 + 右侧上下箭头，给圆台前的 This Is Me 按钮让位。
+    直接裁掉第 6~9 格并把原箭头区拼到新右端，保持原像素比例不变形；
+    新宽 4229，格位归一化坐标见 _game_template.html 的 BAR_CELLS。"""
+    W, H = img.size
+    cut, arrow_x = 3775, 6480
+    bg = img.getpixel((4000, 100))
+    if len(bg) == 3: bg = bg + (255,)
+    out = Image.new('RGBA', (cut + (W - arrow_x), H), bg)
+    out.paste(img.crop((0, 0, cut, H)), (0, 0))
+    out.paste(img.crop((arrow_x, 0, W, H)), (cut, 0))
+    return out
+
+def shrink_roll2_gap(img, keep=0.36):
+    """压缩「CONCEPT / DESIGN & ILLUSTRATION / BY CIND」与底部两个按钮之间过长的纯背景空白。
+    自动探测内容行带（只删纯青色行，不碰任何文字或按钮像素），保留约 keep 比例的间距，
+    让滚动结束后最后三行字落在弹窗中部偏上、与按钮保持舒服的距离。
+    返回 (新图, 删掉的高度, 两个按钮在新图中的归一化 y 区间)。"""
+    import numpy as np
+    W, H = img.size
+    S = 4
+    small = img.convert('RGB').resize((W // S, H // S), Image.BILINEAR)
+    arr = np.asarray(small, dtype=np.int16)
+    bg = arr[arr.shape[0] // 2, arr.shape[1] // 2]
+    cnt = (np.abs(arr - bg).sum(axis=2) > 40).sum(axis=1)
+    rows = np.where(cnt > 1)[0]
+    groups = []
+    s = prev = int(rows[0])
+    for y in rows[1:]:
+        y = int(y)
+        if y - prev > 5:          # 缩小 4 倍后，行距阈值相应缩小
+            groups.append((s * S, prev * S)); s = y
+        prev = y
+    groups.append((s * S, prev * S))
+    # 倒数第三组为 BY CIND，最后两组为 PLAY AGAIN / BACK TO DESKTOP
+    gap_top, gap_bot = groups[-3][1] + 1, groups[-2][0] - 1
+    cut = int(round((gap_bot - gap_top) * (1 - keep)))
+    bg_rgba = tuple(int(v) for v in bg) + (255,)
+    out = Image.new('RGBA', (W, H - cut), bg_rgba)
+    out.paste(img.crop((0, 0, W, gap_top)), (0, 0))
+    out.paste(img.crop((0, gap_top + cut, W, H)), (0, gap_top))
+    btns = [((g[0] - cut) / (H - cut), (g[1] - cut) / (H - cut)) for g in groups[-2:]]
+    return out, cut, btns
+
+FINALE_PICS = [
+    # key, 文件名, 最大宽, 是否裁白边, 质量
+    ('f_overwrite',    'Overwrite Existing Save_弹窗.png',                 620, True,  92),
+    ('f_restrictions', 'All age restrictions have been removed.弹窗.png', 620, True,  92),
+    ('f_whoSaid',      'Who said you had to outgrow the things you love_弹窗.png', 620, True, 92),
+    ('f_pinkSkirt',    '粉色蓬蓬裙弹窗-.png',                              620, True,  92),
+    ('f_thisIsMe',     'This Is Me按钮 .png',                             180, True,  92),
+    ('f_pngIcon',      'PNG图标.png',                                     128, True,  92),
+    ('f_txtIcon',      'TXT图标.png',                                     128, True,  92),
+    ('f_notepad',      'notepad弹窗.png',                                 480, True,  92),
+    ('f_q2',           '随机问题2.png',                                   480, True,  92),
+    ('f_q3',           '随机问题3.png',                                   480, True,  92),
+    ('f_q4',           '随机问题4.png',                                   480, True,  92),
+    ('f_q5',           '随机问题5.png',                                   480, True,  92),
+    ('f_bar',          '物品栏.png',                                      700, True,  90),
+    ('f_bar5',         '物品栏.png',                                      480, True,  90),
+    ('f_inventory',    '道具栏展开图.png',                                700, True,  90),
+    ('f_freeBg',       'AGE —新自由换装时背景.png',                       960, False, 84),
+    ('f_scRoll1',      '滚动页面-01.png',                                 720, True,  88),
+    ('f_scRoll2',      '滚动页面-02.png',                                 720, True,  88),
+    ('f_scItems1',     '滚动页面-五岁雏菊八岁宝石.png',                    720, True,  88),
+    ('f_scItems2',     '滚动页面-十二岁之后的口红耳机mackbook.png',        720, True,  88),
+    ('f_scGrow',       "滚动页面-Growing up doesn't erase who you were..png", 720, True, 88),
+]
+for key, name, maxw, cut, q in FINALE_PICS:
+    img = new_load(name)
+    if key == 'f_inventory':
+        img = expand_inventory_9cols(img)   # 已紧裁白边，不再走 crop_white
+        cut = False
+    elif key == 'f_bar5':
+        img = crop_white(img)
+        img = shrink_bar_5cols(img)         # 已紧裁，不再重复裁白
+        cut = False
+    elif key == 'f_scRoll2':
+        img = crop_white(img)
+        img, cut_h, btns = shrink_roll2_gap(img, keep=0.36)
+        cut = False
+        # 与 _game_template.html 的 p2h=vw/(720/518) 及 END_BTN 同步
+        assert abs(img.height / img.width - 518 / 720) < 0.004, (img.size, cut_h)
+        assert abs(btns[0][0] - 0.7518) < 0.004 and abs(btns[1][1] - 0.8950) < 0.004, btns
+        print('f_scRoll2 gap cut:', cut_h, '->', img.size, 'btns:', btns)
+    elif key in ('f_q2', 'f_q3', 'f_q4', 'f_q5'):
+        # 随机问题图是白底纯粉字，贴到 Notepad 淡粉底上必须把白底抠透明，否则露出白条
+        img = white_to_alpha(img, thr=245, soft=8)
+        img = crop_alpha(img, pad=2)
+    elif cut:
+        img = crop_white(img)
+    img = fit_width(img, maxw)
+    put(key, img, fmt='WEBP', q=q, lossless=False)
 
 # ---------- 5 个年龄段场景 ----------
 for age in [5, 8, 12, 15, 18]:
@@ -278,11 +399,26 @@ os.makedirs(mdir, exist_ok=True)
 AUDIO = {}
 for age, fn in MUSIC.items():
     s = os.path.join(DL, fn)
+    local = os.path.join(mdir, '%d.mp3' % age)
+    if not os.path.exists(s) and os.path.exists(local):
+        s = local                       # Downloads 被清理时退回项目内 music/ 副本
     if not os.path.exists(s):
         continue
-    shutil.copyfile(s, os.path.join(mdir, '%d.mp3' % age))
+    if os.path.abspath(s) != os.path.abspath(local):
+        shutil.copyfile(s, local)
     if INLINE_MUSIC:
         AUDIO[str(age)] = base64.b64encode(open(s, 'rb').read()).decode()
+
+# T4（AGE — 自由换装）专用 BGM
+T4_MUSIC = r'D:\下载\Cassette_Tape_Dream.mp3'
+t4local = os.path.join(mdir, 'T4.mp3')
+if not os.path.exists(T4_MUSIC) and os.path.exists(t4local):
+    T4_MUSIC = t4local
+if os.path.exists(T4_MUSIC):
+    if os.path.abspath(T4_MUSIC) != os.path.abspath(t4local):
+        shutil.copyfile(T4_MUSIC, t4local)
+    if INLINE_MUSIC:
+        AUDIO['T4'] = base64.b64encode(open(T4_MUSIC, 'rb').read()).decode()
 
 # ---------- 注入模板 ----------
 tpl = open(os.path.join(WORK, '_game_template.html'), encoding='utf-8').read()

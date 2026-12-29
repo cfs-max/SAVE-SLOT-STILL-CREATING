@@ -802,7 +802,8 @@ function drawMergedFolder(){
 function finaleFileRects(){
   const g=folderGeom();
   const w=Math.max(34,g.iconW*1.15), h=w*(157/128), gap=10;
-  const x=VIEW.x+VIEW.w*0.62, y=VIEW.y+18;
+  // 靠桌面最右一列竖排，右侧留 12px 边距，避免标签贴边
+  const x=VIEW.x+VIEW.w-w-12, y=VIEW.y+18;
   return state.finale.files.map((f,i)=>({file:f, x, y:y+i*(h+gap+12), w, h}));
 }
 function drawFinaleFiles(){

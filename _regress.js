@@ -1542,6 +1542,15 @@ function outsideChar(s){
   clickAt(env,deskBtn.x+deskBtn.w/2,deskBtn.y+deskBtn.h/2);
   ok('Back to Desktop 回桌面且保留虚拟文件',
      s.state.screen==='DESKTOP' && s.state.finale.files.some(f=>f.name==='Me.png'));
+  if(!s.state.finale.files.some(f=>f.name==='You.txt'))
+    s.state.finale.files.push({type:'txt',name:'You.txt',text:'x'});
+  s.draw();
+  const pngR=G.regions.find(r=>r.key==='file:Me.png'), txtR=G.regions.find(r=>r.key==='file:You.txt');
+  ok('Me.png / You.txt 竖排在桌面最右一列且不压任务栏',
+     pngR && txtR && Math.abs(pngR.x-txtR.x)<0.01
+     && Math.abs((pngR.x+pngR.w)-(G.view.x+G.view.w-8))<0.01
+     && txtR.y>pngR.y+pngR.h && txtR.y+txtR.h<G.view.y+G.view.h-20,
+     JSON.stringify({pngR,txtR,view:G.view}));
   s.state.finale.endTick=G.endingFrames; s.state.screen='ENDING'; s.draw();
   const again=G.regions.find(r=>r.key==='end:again');
   clickAt(env,again.x+again.w/2,again.y+again.h/2);
